@@ -131,7 +131,8 @@ class Application:
                  'needs_key': preset.needs_key,
                  'models': auth.get('providers', {}).get(name, {}).get('models', []),
                  'suggested': [key.removeprefix(f'{price.provider}/') for key, price in pricing.models.items()
-                               if price.provider in {name, preset.model_catalog or name}]}
+                               if price.provider in {name, preset.model_catalog or name}
+                               and key not in pricing.legacy_models]}
                 for name, preset in providers.BUILTIN.items()
             ],
             'preferences': settings.read(),
