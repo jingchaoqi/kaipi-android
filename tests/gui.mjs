@@ -13,6 +13,12 @@ try {
   browser = await chromium.launch({executablePath:process.env.CHROMIUM_BIN || undefined, headless:true, args:['--no-sandbox']});
   const page = await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const errors=[]; page.on('pageerror', error => errors.push(error.message));
+  // WebView 83 ignores the inset shorthand. Exercise the mobile flow with that parser behavior.
+  await page.route('**/style.css', async route => {
+    const response = await route.fetch();
+    const css = (await response.text()).replace(/([{;]\s*)inset\s*:[^;}]+/g, '$1');
+    await route.fulfill({response, body: css});
+  });
   await page.goto(url);
   await page.waitForSelector('.turn');
   await page.waitForFunction(()=>document.getElementById('connection').hidden);
@@ -81,6 +87,8 @@ try {
   assert.equal(await page.evaluate(()=>window.__injected),undefined);
   await page.click('#model-picker');
   await page.waitForSelector('.model-option');
+  const backdrop = await page.locator('#overlay').boundingBox();
+  assert.deepEqual(backdrop, {x: 0, y: 0, ...page.viewportSize()});
   await page.click('#manage-models');
   await page.waitForSelector('#provider-form');
   assert.equal(await page.inputValue('#provider-key'),'');
