@@ -33,6 +33,9 @@ try {
  const skipBounds=await page.locator('#provider-skip').boundingBox(); assert.ok(skipBounds.y+skipBounds.height<=844);
  assert.equal(await page.locator('select').count(),0);
  await page.fill('#provider-key','draft-key');
+ await page.click('#provider-select');
+ await page.click('[data-provider=openai]');
+ assert.equal(await page.inputValue('#provider-models'), 'gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol');
  await page.click('#provider-select');await page.fill('#provider-search','deepseek');
  await page.click('[data-provider=deepseek]');
  assert.ok((await page.textContent('#provider-select')).includes('DeepSeek'));
@@ -72,7 +75,9 @@ try {
  await page.evaluate(()=>Native.request(JSON.stringify({id:'reset-onboarding-test',op:'preferences',body:{language:'en',android_language_confirmed:false,android_onboarding_complete:false}})));
  await page.evaluate(()=>localStorage.clear()); await page.reload();
  await page.waitForSelector('#welcome-languages'); await page.click('[data-language=en]'); await page.click('#language-continue');
- await page.waitForSelector('#provider-form'); await page.click('#provider-save');
+ await page.waitForSelector('#provider-form');
+ assert.equal(await page.inputValue('#provider-models'), 'demo-model');
+ await page.click('#provider-save');
  await page.waitForFunction(()=>document.getElementById('overlay').hidden);
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('kaipi.preferences')).android_onboarding_complete),true);
  assert.equal(await page.locator('#provider-reminder').isHidden(),true);

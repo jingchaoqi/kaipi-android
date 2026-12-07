@@ -38,7 +38,11 @@ try {
   assert.equal(await page.getAttribute('#sidebar-toggle','aria-expanded'),'true');
   assert.ok(Math.abs((await page.locator('#sidebar').boundingBox()).x)<1);
   assert.equal((await page.evaluate(()=>exclusions)).at(-1),false);
-  await close();assert.equal((await page.evaluate(()=>exclusions)).at(-1),true);
+  assert.deepEqual(await page.locator('#scrim').boundingBox(), {x:0,y:0,...page.viewportSize()});
+  await page.touchscreen.tap(380, 300);
+  await page.waitForFunction(()=>!document.getElementById('app').classList.contains('rail-open'));
+  await page.waitForTimeout(400);
+  assert.equal((await page.evaluate(()=>exclusions)).at(-1),true);
 
   // A small quick flick opens; a held, short pull above returned to closed.
   await start();await move(32,160,12);await move(65,160,12);await end();
