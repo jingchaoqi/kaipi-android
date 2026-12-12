@@ -113,7 +113,7 @@ python3 scripts/build-runtime.py --sdk "$ANDROID_HOME"
 
 图片附件由上游 core 的默认解析器处理。`scripts/build-runtime.py` 根据 `vendor/kaipi/uv.lock` 构建 Pillow 和 pillow-heif，两个 ABI 共用 Python 源码，各自加载原生扩展。JPEG、WebP、ICC 色彩管理和 HEIC 解码库的源码及校验值固定在 `scripts/runtime.lock.json`。更新这些依赖后需重新构建运行时。
 
-APK：`app/build/outputs/apk/debug/app-debug.apk`。版本为 0.2.4，包名与固定签名不变，可覆盖升级。
+APK：`app/build/outputs/apk/debug/app-debug.apk`。版本为 0.3.0，包名与固定签名不变，可覆盖升级。
 
 版本策略：仅在用户明确指定时修改 `versionName` 和 `versionCode`。日常修改、提交与 Actions 构建均保持当前版本；Actions 的运行编号仅用于区分下载产物，不作为应用版本号。
 
