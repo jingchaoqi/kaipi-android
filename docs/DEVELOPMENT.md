@@ -122,10 +122,10 @@ CI 的 APK 检查会验证签名并比对该指纹，发现变化即失败；Git
 更新 core：
 
 ```sh
-python3 scripts/update-core.py v0.2.5
+python3 scripts/update-core.py v0.3.0
 ```
 
-当前引入 kaipi core **0.2.5**，固定上游 `5b761285c9a38ea46c9cf8b11e60471dab8cc953`。打包文件已与官方 release wheel 逐字节核对一致。脚本原样引入 wheel 和发行元数据，记录精确提交、许可证与依赖锁文件。更新后需重新构建运行时并验证桥接、Android 原生依赖和 APK。不要直接修改 `runtime/kaipi/`。
+当前引入 kaipi core **0.3.0**，固定上游 `b02ec42e80243bf5febdb7230e5d409bc67467ec`。打包文件已与官方 release wheel 逐字节核对一致。脚本原样引入 wheel 和发行元数据，记录精确提交、许可证与依赖锁文件。更新后需重新构建运行时并验证桥接、Android 原生依赖和 APK。不要直接修改 `runtime/kaipi/`。
 
 安装新 APK 时，运行时代码根据内容摘要更新，HOME、工作区和 GUI 文本草稿保留。应用内「检查更新」更新的是整个 Android release APK，core 随 APK 原样更新，不独立在线替换。
 
@@ -158,6 +158,7 @@ python3 scripts/test-android.py --suite full
 
 ```sh
 npx playwright install chromium
+KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/gui-layout.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/gui.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/conversation.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/onboarding.mjs
@@ -168,6 +169,10 @@ KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/workspace-files.mjs
 ```
 
 可用 `CHROMIUM_BIN` 指定已有 Chromium。测试覆盖真实 adapter/core 调用、手机布局、树操作、停止、草稿、模型界面、主题持久化、系统主题跟随和减少动态效果。
+
+`gui-layout.mjs` 检查 320 至 1280 CSS px 的 10 档宽度，覆盖 800/801 和 959/960 两组面板切换边界。发送和停止共用的按钮应保持 34 × 34，图标为 18 × 18 并居中。测试在触摸按压效果结束后测量，检查按钮间距、键盘展开时的标题位置、弹窗和上下文树操作区，并在控件中心和四边内侧做命中测试。布局断言失败时，截图随 Actions 的构建报告保存在 `app/build/reports/gui-layout/` 下。
+
+每档宽度分别在常规 Chromium 和模拟 WebView 83 部分限制的环境下运行。`tests/webview.mjs` 模拟缺少 `Array.at`、`inset`、`dvh` 和部分 Flexbox 容器的 `gap` 支持，以及旧版按钮的默认对齐方式。系统输入法和实际 WebView 仍需在 Android 上验证。
 
 开发预览使用隔离的临时工作区与固定测试模型，**只用于开发，不连接真实服务商，不包含在 APK 中**：
 

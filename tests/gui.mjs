@@ -1,7 +1,7 @@
 /** Real browser + real core/log adapter; only the model response is a local fixture. */
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir} from 'node:fs/promises';
+import {emulateWebView83} from './webview.mjs';
 import {chromium} from 'playwright';
 const server = spawn(process.env.KAIPI_TEST_PYTHON || 'python3', ['scripts/preview.py','--seed','--port','0'], {stdio:['ignore','pipe','inherit']});
 let browser;
@@ -13,16 +13,8 @@ try {
   browser = await chromium.launch({executablePath:process.env.CHROMIUM_BIN || undefined, headless:true, args:['--no-sandbox']});
   const page = await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const errors=[]; page.on('pageerror', error => errors.push(error.message));
-  // WebView 83 lacks Array.at (used by Marked) and ignores the inset shorthand.
-  await page.addInitScript(() => { delete Array.prototype.at; });
-  await page.route('**/*.css', async route => {
-    const response = await route.fetch();
-    const css = (await response.text()).replace(/([{;]\s*)inset\s*:[^;}]+/g, '$1');
-    await route.fulfill({response, body: css});
-  });
+  await emulateWebView83(page);
   await page.goto(url);
-  // Older WebViews align button children to the start and ignore flex gaps.
-  await page.addStyleTag({content: 'button {align-items:flex-start} .tree-node,.inspector-stats,.assistant-meta,.cursor-chip {gap:0 !important}'});
   await page.waitForSelector('.turn');
   await page.waitForFunction(()=>document.getElementById('connection').hidden);
   assert.equal(await page.locator('.turn').count(),3);
