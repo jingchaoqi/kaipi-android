@@ -13,6 +13,8 @@ import tomllib
 import urllib.request
 import zipfile
 
+import image_codecs
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "scripts/runtime.lock.json").read_text())
 parser = argparse.ArgumentParser(description=__doc__)
@@ -23,7 +25,9 @@ if not args.sdk:
     parser.error("Set ANDROID_HOME or --sdk")
 CACHE = args.cache.resolve()
 CACHE.mkdir(parents=True, exist_ok=True)
-NDK = args.sdk.resolve() / "ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin"
+SDK = args.sdk.resolve()
+NDK_ROOT = SDK / "ndk/27.0.12077973"
+NDK = NDK_ROOT / "toolchains/llvm/prebuilt/linux-x86_64/bin"
 ABIS = {"x86_64": "x86_64-linux-android", "arm64-v8a": "aarch64-linux-android"}
 ASSETS = ROOT / "app/src/main/assets"
 NATIVE = ROOT / "app/src/main/jniLibs"
@@ -48,6 +52,14 @@ def download(url, digest):
 def unzip(archive, destination):
     with zipfile.ZipFile(archive) as package:
         package.extractall(destination)
+
+
+def source_tree(archive):
+    with tarfile.open(archive) as tar:
+        directory = CACHE / "sources" / tar.getnames()[0].split("/")[0]
+        if not directory.exists():
+            tar.extractall(CACHE / "sources", filter="data")
+        return directory
 
 
 def copy(source, destination):
@@ -107,15 +119,18 @@ run("uv", "pip", "install", "--python", CACHE / "build-env/bin/python", "maturin
 for target in ABIS.values():
     run("rustup", "target", "add", "--toolchain", "1.90.0", target)
 
-# Only core request/validation native extensions are currently ported. Attachment libraries remain explicit.
-for name in ["pydantic-core", "jiter"]:
-    package = by_name[name]
-    source = package["sdist"]
-    archive = download(source["url"], source["hash"].split(":")[1])
-    with tarfile.open(archive) as tar:
-        directory = CACHE / "sources" / tar.getnames()[0].split("/")[0]
-        if not directory.exists():
-            tar.extractall(CACHE / "sources", filter="data")
+rust_packages = {"pydantic-core", "jiter"}
+image_packages = {"pillow", "pillow-heif"}
+sources = {}
+for name in sorted(rust_packages | image_packages):
+    source = by_name[name]["sdist"]
+    sources[name] = source_tree(download(source["url"], source["hash"].split(":")[1]))
+for name, source in LOCK["image_codecs"].items():
+    sources[name] = source_tree(download(source["url"], source["sha256"]))
+image_codecs.install_common(sources, CACHE / "site-packages", ASSETS / "licenses/images", NDK_ROOT)
+
+for name in sorted(rust_packages):
+    directory = sources[name]
     for abi, target in ABIS.items():
         config = CACHE / f"pyo3-{abi}.txt"
         write_changed(config, f"implementation=CPython\nversion=3.13\nshared=true\nabi3=false\n"
@@ -156,15 +171,17 @@ for abi, target in ABIS.items():
         "-L" + str(libraries), "-lpython3.13", "-o", libraries / "libkaipi_python.so")
     python = ASSETS / "runtime-abi" / abi / "python/lib/python3.13"
     copy(CACHE / abi / "lib-dynload" / abi, python / "lib-dynload")
-    for name in ["pydantic-core", "jiter"]:
+    for name in sorted(rust_packages):
         wheels = list((CACHE / "wheels" / abi).glob(f"{name.replace('-', '_')}-{by_name[name]['version']}-*.whl"))
         if len(wheels) != 1:
             raise RuntimeError(f"Expected one {name} wheel for {abi}")
         unzip(wheels[0], python / "site-packages")
+    image_codecs.build(SDK, NDK_ROOT, CACHE, abi, target, sources, by_name["pillow"]["version"],
+                       python / "site-packages", libraries)
 
 python = ASSETS / "runtime/python/lib/python3.13"
 copy(CACHE / "stdlib", python)
 copy(CACHE / "site-packages", python / "site-packages")
-missing = sorted(set(native) - {"pydantic-core", "jiter"})
+missing = sorted(set(native) - rust_packages - image_packages)
 (ASSETS / "runtime-status.json").write_text(json.dumps({"python": LOCK["python"], "unavailableNative": missing}, indent=2) + "\n")
 print("Built core runtime. Attachment native dependencies not yet ported:", ", ".join(missing))
