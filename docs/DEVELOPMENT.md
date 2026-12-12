@@ -101,7 +101,7 @@ PDF、Office、音视频等交给系统支持的应用打开。打开与分享�
 
 ## 构建
 
-需要 Linux、Python 3.11+、uv、Node.js、JDK 17+、Rust 1.90、Android SDK 35 / Build Tools 35.0.0、NDK 27.0.12077973。构建目标 Android 8.0+，包含 arm64-v8a / x86_64。建议使用最新 Android System WebView。
+需要 Linux、Python 3.11+、uv、Node.js、JDK 17+、Rust 1.90、Android SDK 35 / Build Tools 35.0.0、NDK 27.0.12077973 和 Android SDK 中的 CMake 3.22.1。构建目标 Android 8.0+，包含 arm64-v8a / x86_64。建议使用最新 Android System WebView。
 
 ```sh
 npm ci --ignore-scripts
@@ -110,6 +110,8 @@ rustup toolchain install 1.90.0 --profile minimal
 python3 scripts/build-runtime.py --sdk "$ANDROID_HOME"
 ./gradlew :app:assembleDebug :app:lintDebug
 ```
+
+图片附件由上游 core 的默认解析器处理。`scripts/build-runtime.py` 根据 `vendor/kaipi/uv.lock` 构建 Pillow 和 pillow-heif，两个 ABI 共用 Python 源码，各自加载原生扩展。JPEG、WebP、ICC 色彩管理和 HEIC 解码库的源码及校验值固定在 `scripts/runtime.lock.json`。更新这些依赖后需重新构建运行时。
 
 APK：`app/build/outputs/apk/debug/app-debug.apk`。版本为 0.2.4，包名与固定签名不变，可覆盖升级。
 
@@ -152,7 +154,7 @@ python3 scripts/test-android.py
 python3 scripts/test-android.py --suite full
 ```
 
-桥接测试使用真实 core、JSONL、Git 和独立子进程，覆盖树操作、并发停止、模型错误、回退、配置保密、主题持久化与附件验证。APK 测试验证资源、ABI、版本摘要及 GUI 入口。
+桥接测试使用真实 core、JSONL、Git 和独立子进程，覆盖树操作、并发停止、模型错误、回退、配置保密、主题持久化与附件验证。APK 测试验证资源、图片解码依赖、ABI、版本摘要及 GUI 入口。设备测试通过本地 HTTPS 模型服务核对 PNG 附件的校验、发送与重试内容。
 
 浏览器交互测试需要 Playwright 的 Chromium，以及安装了 kaipi 依赖的主机 Python：
 
@@ -170,7 +172,7 @@ KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/workspace-files.mjs
 
 可用 `CHROMIUM_BIN` 指定已有 Chromium。测试覆盖真实 adapter/core 调用、手机布局、树操作、停止、草稿、模型界面、主题持久化、系统主题跟随和减少动态效果。
 
-`gui-layout.mjs` 检查 320 至 1280 CSS px 的 10 档宽度，覆盖 800/801 和 959/960 两组面板切换边界。发送和停止共用的按钮应保持 34 × 34，图标为 18 × 18 并居中。测试在触摸按压效果结束后测量，检查按钮间距、键盘展开时的标题位置、弹窗和上下文树操作区，并在控件中心和四边内侧做命中测试。布局断言失败时，截图随 Actions 的构建报告保存在 `app/build/reports/gui-layout/` 下。
+`gui-layout.mjs` 检查 320 至 1280 CSS px 的 10 档宽度，覆盖 800/801 和 959/960 两组面板切换边界。附件、探索和发送（停止）按钮均为 34 px 高，高亮时上下边缘对齐。发送按钮宽 34 px，图标为 18 × 18 并居中。测试在触摸按压效果结束后测量，检查按钮间距、键盘展开时的标题位置、弹窗和上下文树操作区，并在控件中心和四边内侧做命中测试。布局断言失败时，截图随 Actions 的构建报告保存在 `app/build/reports/gui-layout/` 下。
 
 每档宽度分别在常规 Chromium 和模拟 WebView 83 部分限制的环境下运行。`tests/webview.mjs` 模拟缺少 `Array.at`、`inset`、`dvh` 和部分 Flexbox 容器的 `gap` 支持，以及旧版按钮的默认对齐方式。系统输入法和实际 WebView 仍需在 Android 上验证。
 
@@ -185,13 +187,14 @@ KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/workspace-files.mjs
 - 平台：62 项 JVM/Robolectric 用例（60 通过，2 项按 Android API 条件跳过），覆盖 Android 9/13 的亮屏窗口生命周期、完成/失败/取消、迟到确认、公开 Downloads、下载复用、安装授权/取消、文件丢失、APK 替换和摘要拒绝，以及文件路径边界、只读分享、Downloads 保存/失败清理、ZIP 资源保留、独立预览无桥接接口与亮屏状态。预览页测试覆盖保存/分享触觉反馈、保存中禁用、中英成功/失败 Toast 和重名后的真实保存位置。更新菜单的中英/主题/窄屏及语言图标对齐、键盘展开标题位置回归通过。Robolectric 结果不等同于真机安装器验收。
 
 - 主机：18 项桥接集成测试、3 项树布局测试通过；桥接回归覆盖历史列表缓存失效、异常日志隔离、非 UTF-8 stdout/stderr、正常中文、对话完成、历史重载及继续下一轮，以及重试的快照恢复、身份保持、并发占用和上下文拒绝。浏览器端到端验证了会话、树操作、停止、加载期与发送确认期的草稿、HTML 安全渲染、主题保存与系统跟随、窄屏键盘和减少动态效果；重试浏览器测试还覆盖失败卡片、附件、刷新恢复、草稿、双击防重、确认超时、工具确认和中英主题切换。
-- 双架构 debug APK 构建、7 项 APK 完整性/ABI/上游 wheel 一致性及固定签名检查通过；Android lint 为 0 errors、3 warnings。
+- 双架构 debug APK 构建、8 项 APK 完整性/ABI/上游 wheel 一致性及固定签名检查通过；Android lint 为 0 errors、3 warnings。
+- Android 11 x86_64 模拟器验证了从系统文件选择器添加和移除 PNG。设备端还验证了 JPEG、WebP、GIF、HEIC、含 ICC 色彩配置的 PNG 和带旋转信息的 WebP。通过本地 HTTPS 服务确认 PNG 的原始数据随消息发送，重试请求完整保留图片。
 - 此前版本的 Android 11 x86_64 软件模拟器验收：GUI 与真实 core 连接成功，旧工作区恢复；独立 CPython、原生模块、shell、Git 快照/回退、会话保存、可信 HTTPS 与拒绝不可信证书、Anthropic/OpenAI 兼容模型请求、桥接执行与主题持久化均通过。模型是本地 mock，没有使用真实服务商 API key。
 - 云环境无 KVM，软件模拟器上的初次导入明显慢于正常设备；此结果不代表真机启动性能或中文输入法已验收。
 
 ## 当前限制
 
-- 图片、Office 附件的部分原生依赖仍未移植；不支持的文件会在提交前报错，不能视作完整附件支持。
+- 图片能否由模型识别取决于所选模型的视觉能力。部分 Office 文档转换依赖仍未移植，不支持的文件会在提交前报错。
 - Git 支持本地快照/回退，暂不提供 HTTP/SSH clone/fetch 的完整运行依赖。
 - 没有后台保活服务。Android 结束应用后，已落盘历史可恢复，正在执行的回合不能保证继续。
 - 文本草稿可跨重启恢复；附件草稿只在当前应用生命周期内保留。
@@ -209,5 +212,6 @@ CI 在 push/PR 时构建双架构运行时，执行主机测试、浏览器交�
 用于安全共享安装包的 AndroidX FileProvider 及其运行依赖采用 Apache 2.0，许可证和组件说明随 APK 的 `licenses/AndroidX.txt` 打包。
 上游 kaipi 许可证见 [vendor/kaipi/LICENSE](../vendor/kaipi/LICENSE)。
 CPython、Git 及其他依赖的许可证保存在 APK 的 `licenses/` 与各 Python 发行元数据中。
-Git 使用 GPLv2；发布 APK 时需履行对应源码提供义务。
+图片解码组件的许可文件随 APK 打包在 `licenses/images/`。本应用使用 libjpeg-turbo。This software is based in part on the work of the Independent JPEG Group.
+libheif 和 libde265 以独立动态库分发，采用 LGPLv3。Git 使用 GPLv2。发布 APK 时需履行对应源码提供义务。
 精确下载地址、校验值与构建选项见 `scripts/runtime.lock.json` 和 `scripts/build-runtime.py`。

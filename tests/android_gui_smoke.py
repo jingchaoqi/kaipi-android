@@ -57,7 +57,18 @@ try:
         app = Application(cwd,events.append)
         app.session.rename('GUI smoke')
         app.session._provider = app.session._cheap = model
-        app.dispatch('turn',{'text':'verify Android GUI adapter'})
+        # Use a real PNG so the device must load the packaged decoders before submission.
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFUlEQVR4nGM0S/RiYGBgYGBgYoABAA/6AOUTlqL+AAAAAElFTkSuQmCC'
+        files = [{'name':'图片.png', 'data':png}]
+        [description] = app.dispatch('attachments', {'attachments':files})
+        assert description['kind'] == 'image' and '3×2' in description['summary'], description
+        # Some Pillow plugins defer a failed native import until their first use.
+        from PIL import features
+        from pillow_heif import libheif_info
+        for feature in ('zlib', 'jpg', 'webp', 'littlecms2'):
+            assert features.check(feature), feature
+        assert 'libde265' in libheif_info()['decoders']
+        app.dispatch('turn',{'text':'verify Android GUI adapter', 'attachments':files})
         app.worker.join(120)
         assert not app.worker.is_alive(), 'core turn did not settle'
         snapshot = app.snapshot()
@@ -65,6 +76,10 @@ try:
         assert snapshot['history'][-1]['content'][-1]['text'] == 'ANDROID_GUI_OK'
         assert any(item['kind']=='out' and 'GUI_CORE_OK\ufffd\n\ufffd' in item['text'] for item in snapshot['history'][-1]['content'])
         assert len(requests)==2
+        assert any(part.get('image_url', {}).get('url') == 'data:image/png;base64,' + png
+                   for message in requests[0]['messages'] if isinstance(message['content'], list)
+                   for part in message['content'])
+        print('PASS: native PNG attachment validated and sent unchanged', flush=True)
         assert any(message['role']=='tool' for message in requests[-1]['messages'])
         print('PASS: Android adapter → core → verified HTTPS → real shell → saved history',flush=True)
         original = snapshot['leaf']

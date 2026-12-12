@@ -12,6 +12,7 @@ app/src/main/jniLibs/
 app/src/main/assets/runtime/python/
 app/src/main/assets/runtime-abi/
 app/src/main/assets/runtime-status.json
+app/src/main/assets/licenses/images/
 
 .preview/
 dist/

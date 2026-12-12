@@ -55,13 +55,14 @@ jobs:
             .tools/runtime/downloads
             .tools/runtime/sources
             .tools/runtime/wheels
+            .tools/runtime/images
             .tools/runtime/stdlib
             .tools/runtime/arm64-v8a
             .tools/runtime/x86_64
             .tools/runtime/pyo3-*.txt
             ~/.cargo/registry
             ~/.cargo/git
-          key: runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/build-apk.yml', 'scripts/build-runtime.py', 'scripts/runtime.lock.json', 'vendor/kaipi/uv.lock', 'app/src/main/cpp/python.c') }}
+          key: runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/build-apk.yml', 'scripts/build-runtime.py', 'scripts/image_codecs.py', 'scripts/images/CMakeLists.txt', 'scripts/runtime.lock.json', 'vendor/kaipi/uv.lock', 'app/src/main/cpp/python.c') }}
           restore-keys: |
             runtime-${{ runner.os }}-${{ runner.arch }}-
 

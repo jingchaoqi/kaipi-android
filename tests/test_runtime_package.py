@@ -5,6 +5,7 @@ import base64
 import csv
 import io
 import ast
+import json
 import os
 import re
 import subprocess
@@ -89,6 +90,22 @@ class RuntimePackageTest(unittest.TestCase):
                 header = self.apk.read(f"lib/{abi}/{library}")[:20]
                 self.assertEqual(header[:4], b"\x7fELF")
                 self.assertEqual(int.from_bytes(header[18:20], "little"), 183 if abi == "arm64-v8a" else 62)
+
+    def test_image_attachment_decoders_are_packaged(self):
+        missing = json.loads(self.apk.read("assets/runtime-status.json"))["unavailableNative"]
+        self.assertFalse({"pillow", "pillow-heif"}.intersection(missing))
+        for script in ["PIL/Image.py", "PIL/ImageCms.py", "PIL/PngImagePlugin.py", "pillow_heif/__init__.py"]:
+            self.assertIn("assets/runtime/python/lib/python3.13/site-packages/" + script, self.names)
+        for abi, arch, machine in [("arm64-v8a", "aarch64", 183), ("x86_64", "x86_64", 62)]:
+            prefix = f"assets/runtime-abi/{abi}/python/lib/python3.13/site-packages/"
+            paths = [prefix + f"{name}.cpython-313-{arch}-linux-android.so" for name in
+                     ["PIL/_imaging", "PIL/_imagingcms", "PIL/_imagingmath", "PIL/_webp", "_pillow_heif"]]
+            paths.extend(f"lib/{abi}/{lib}.so" for lib in ["libheif", "libde265", "libc++_shared"])
+            for path in paths:
+                with self.apk.open(path) as binary:
+                    header = binary.read(20)
+                self.assertEqual(header[:4], b"\x7fELF", path)
+                self.assertEqual(int.from_bytes(header[18:20], "little"), machine, path)
 
     def test_runtime_identity_covers_packaged_code(self):
         digest = hashlib.sha256()
