@@ -158,6 +158,7 @@ python3 scripts/test-android.py --suite full
 
 ```sh
 npx playwright install chromium
+KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/gui-layout.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/gui.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/conversation.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/onboarding.mjs
@@ -168,6 +169,10 @@ KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/workspace-files.mjs
 ```
 
 可用 `CHROMIUM_BIN` 指定已有 Chromium。测试覆盖真实 adapter/core 调用、手机布局、树操作、停止、草稿、模型界面、主题持久化、系统主题跟随和减少动态效果。
+
+`gui-layout.mjs` 检查 320 至 1280 CSS px 的 10 档宽度，覆盖 800/801 和 959/960 两组面板切换边界。发送和停止共用的按钮应保持 34 × 34，图标为 18 × 18 并居中。测试在触摸按压效果结束后测量，检查按钮间距、键盘展开时的标题位置、弹窗和上下文树操作区，并在控件中心和四边内侧做命中测试。布局断言失败时，截图随 Actions 的构建报告保存在 `app/build/reports/gui-layout/` 下。
+
+每档宽度分别在常规 Chromium 和模拟 WebView 83 部分限制的环境下运行。`tests/webview.mjs` 模拟缺少 `Array.at`、`inset`、`dvh` 和部分 Flexbox 容器的 `gap` 支持，以及旧版按钮的默认对齐方式。系统输入法和实际 WebView 仍需在 Android 上验证。
 
 开发预览使用隔离的临时工作区与固定测试模型，**只用于开发，不连接真实服务商，不包含在 APK 中**：
 
