@@ -75,6 +75,13 @@ try:
         assert not snapshot['busy'] and snapshot['leaf'], [event for event in events if event.get('data', {}).get('kind') == 'error']
         assert snapshot['history'][-1]['content'][-1]['text'] == 'ANDROID_GUI_OK'
         assert any(item['kind']=='out' and 'GUI_CORE_OK\ufffd\n\ufffd' in item['text'] for item in snapshot['history'][-1]['content'])
+        assert snapshot['history'][-1]['files'][0]['kind'] == 'image'
+        assert png not in json.dumps(snapshot)
+        which = dict(session=snapshot['session'], id=snapshot['leaf'], index=0)
+        assert app.dispatch('attachment.preview', which) == {'type':'image/png', 'data':png}
+        thumb = app.dispatch('attachment.preview', dict(which, thumbnail=True))
+        assert thumb['type'] == 'image/webp' and thumb['data'] == description['thumbnail']
+        print('PASS: native image thumbnail and saved preview', flush=True)
         assert len(requests)==2
         assert any(part.get('image_url', {}).get('url') == 'data:image/png;base64,' + png
                    for message in requests[0]['messages'] if isinstance(message['content'], list)

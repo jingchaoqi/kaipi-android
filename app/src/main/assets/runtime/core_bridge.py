@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import attachment_views
 from kaipi import attachments, catalog, context, core, graph, providers, settings
 from kaipi.model import blocks, text_of
 from kaipi.store import Log, list_sessions
@@ -51,7 +52,9 @@ def transcript(node: Any) -> list[dict[str, Any]]:
         for block in blocks(message['content']):
             kind = block.get('type')
             if kind == 'text' and message['role'] == 'assistant':
-                result.append({'kind': 'text', 'text': block['text']})
+                text = attachment_views.visible_reply(block['text'])
+                if text:
+                    result.append({'kind': 'text', 'text': text})
             elif kind == 'tool_use':
                 result.append({'kind': 'cmd', 'text': str(block.get('input', {}).get('command', ''))})
             elif kind == 'tool_result':
@@ -74,13 +77,19 @@ class Application:
             self.turn_error = ''
         if event.kind == 'error' or (event.kind == 'aborted' and event.text):
             self.turn_error = event.text
-        self.publish({'event': 'turn', 'data': asdict(event)})
+        data = asdict(event)
+        if event.kind == 'text':
+            data['text'] = attachment_views.visible_reply(event.text)
+            if not data['text']:
+                return
+        self.publish({'event': 'turn', 'data': data})
 
     def turn_view(self, node: Any) -> dict[str, Any]:
         # Crash records can contain only a saved request. Let core filter its display text.
         shown = node.model_copy(update={'payload': [node.request.input]}) if not node.payload and node.request else node
         return {'id': node.id, 'parent_id': node.parent_id, 'label': self.session.log.state.label(node.id),
                 'input': context.user_input(shown), 'status': node.status, 'content': transcript(node),
+                'files': attachment_views.file_list(node),
                 'attachments': context.has_attachments(shown), 'has_tools': bool(context.tool_calls(node)),
                 'model': node.model, 'usage': node.usage.model_dump(),
                 'cost': self.session.pricing.price(node.model).cost(node.usage)}
@@ -129,6 +138,8 @@ class Application:
         s = self.session
         with s.lock:
             data = s.state()
+            for row in data['nodes']:
+                row['answer'] = attachment_views.visible_reply(row['answer'])
             state, leaf = s.log.state, s.leaf
             data['name'] = core.session_title(state)
             data['history'] = [self.turn_view(n) for n in graph.lineage(state, leaf) if n.payload] if leaf else []
@@ -215,10 +226,12 @@ class Application:
                         'usage': node.usage.model_dump()}
         if op == 'preview':
             return s.preview(str(body['id']), [])
+        if op == 'attachment.preview':
+            return attachment_views.preview(s, body)
         if op == 'attachments':
             items = [attachments.Attachment.model_validate(item) for item in body['attachments']]
             attachments.validate(items)
-            return [item.describe() for item in items]
+            return [attachment_views.describe(item) for item in items]
         with s.lock:
             s.require_idle()
             if op == 'new':

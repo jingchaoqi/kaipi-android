@@ -3,6 +3,7 @@ import { $, uiText, uiHtml, icon, esc, toast, fail } from '../components/ui.js';
 import { connected, request } from '../bridge.js';
 import { state, mutate } from '../store.js';
 import { openSettings } from '../settings/providers.js';
+import { wireFiles } from './attachments.js';
 import { renderHeader } from './header.js';
 import { busy, retryTurn, sendTurn, stopTurn } from './turn.js';
 
@@ -11,6 +12,7 @@ let drafts = {};
 let session = null;
 let attachments = [];
 let fileSession = null;
+let selection = null;
 let editVersion = 0;
 export let explore = false;
 try {
@@ -36,6 +38,7 @@ export function activateDraft(id) {
   if (id === session) return;
   const editedDuringStartup = !session && editVersion > 0;
   saveDraft();
+  selection = null;
   session = id;
   if (editedDuringStartup) {
     saveDraft();
@@ -67,6 +70,7 @@ function send(event) {
   event.preventDefault();
   if (!connected || !state) return;
   if (busy()) return stopTurn();
+  if (selection) return;
   const text = $('draft').value.trim();
   if (!text && !attachments.length) return;
   if (!state.configured) {
@@ -86,12 +90,6 @@ function send(event) {
   }).catch(fail);
 }
 
-export function pickedFiles(files) {
-  if (fileSession && fileSession !== session) toast(uiText('对话已切换，请重新添加附件。'));
-  else addAttachments(files);
-  fileSession = null;
-}
-
 export function renderPending() {
   $('pending').innerHTML = state.pending
     .map((e) => {
@@ -102,12 +100,24 @@ export function renderPending() {
 }
 
 function renderAttachments() {
-  $('attachments').innerHTML = attachments
-    .map(
-      (a, index) =>
-        uiHtml`<span class="attachment-chip">${icon('paperclip')}<span>${esc(a.name)}</span><button data-remove-file="${index}" type="button" aria-label="移除 ${esc(a.name)}">${icon('close')}</button></span>`
-    )
-    .join('');
+  const container = $('attachments');
+  const chips = attachments.map((file, index) => {
+    const symbol = file.thumbnail ? '<img alt="">' : icon('paperclip');
+    return uiHtml`<span class="attachment-chip">${symbol}<span>${esc(file.name)}</span><button data-remove-file="${index}" type="button" aria-label="移除 ${esc(file.name)}">${icon('close')}</button></span>`;
+  });
+  for (const name of selection?.names || []) {
+    chips.push(`<span class="attachment-chip preparing"><i aria-hidden="true"></i><span>${esc(name)}</span></span>`);
+  }
+  container.innerHTML = chips.join('');
+  container.setAttribute('aria-busy', String(!!selection));
+  container.querySelectorAll('img').forEach((img) => {
+    const index = img.parentElement.querySelector('button').dataset.removeFile;
+    img.src = 'data:image/webp;base64,' + attachments[index].thumbnail;
+  });
+  if (selection) {
+    container.scrollTop = container.scrollHeight;
+    container.scrollLeft = container.scrollWidth;
+  }
   updateComposer();
 }
 
@@ -121,13 +131,13 @@ export function updateComposer() {
   $('context-size').hidden = !connected || !state?.configured;
   $('provider-reminder').hidden = !connected || !!state?.configured;
   const running = busy();
-  $('send').disabled = !connected || (!running && !$('draft').value.trim() && !attachments.length);
+  $('send').disabled = !connected || (!running && (!!selection || (!$('draft').value.trim() && !attachments.length)));
   $('send').classList.toggle('stopping', running);
   $('send').innerHTML = icon(running ? 'stop' : 'arrow');
   $('send').setAttribute('aria-label', running ? uiText('停止生成') : uiText('发送消息'));
   $('explore-toggle').setAttribute('aria-pressed', String(explore));
   $('explore-toggle').disabled = running;
-  $('attach').disabled = running || !connected;
+  $('attach').disabled = running || !connected || !!selection;
   $('draft').placeholder = running ? uiText('正在生成，你也可以先写下一个想法…') : uiText('写下你的想法…');
 }
 
@@ -140,44 +150,73 @@ export function renderEngineStatus() {
     `<span class="engine-sprout" aria-hidden="true"><i></i><i></i><i></i></span><span>${uiText('正在加载kaipi引擎')}</span>`;
 }
 
-async function addAttachments(files) {
-  const targetSession = state?.session;
-  if (attachments.length + files.length > 8) return toast(uiText('每条消息最多添加 8 个附件。'));
+export function filesLoading(count) {
+  if (fileSession !== session) return;
+  selection = { names: Array(count).fill(uiText('正在读取附件…')) };
+  renderAttachments();
+}
+
+export function clearFileSelection() {
+  fileSession = null;
+  selection = null;
+  renderAttachments();
+}
+
+export function pickedFiles(files) {
+  if (fileSession !== session) {
+    fileSession = null;
+    return toast(uiText('对话已切换，请重新添加附件。'));
+  }
+  fileSession = null;
+  addAttachments(files);
+}
+
+async function addAttachments(files, read = false) {
+  if (!files.length) return clearFileSelection();
+  if (attachments.length + files.length > 8) {
+    clearFileSelection();
+    return toast(uiText('每条消息最多添加 8 个附件。'));
+  }
+  const batch = { names: files.map((file) => file.name || uiText('附件')) };
+  selection = batch;
+  renderAttachments();
   try {
-    const all = [...attachments, ...files];
-    await request('attachments', { attachments: all });
-    if (targetSession !== state?.session) return toast(uiText('对话已切换，请重新添加附件。'));
-    attachments = all;
-    renderAttachments();
+    const incoming = read ? await readFiles(files) : files;
+    if (selection !== batch) return;
+    const all = [...attachments, ...incoming];
+    const descriptions = await request('attachments', { attachments: wireFiles(all) });
+    if (selection !== batch) return;
+    const added = descriptions.slice(-incoming.length);
+    attachments.push(...incoming.map((file, i) => ({ ...file, ...added[i] })));
     saveDraft();
   } catch (error) {
-    fail(error);
+    if (selection === batch) fail(error);
+  } finally {
+    if (selection === batch) clearFileSelection();
   }
 }
 
 async function readFiles(files) {
-  const targetSession = state?.session;
-  if (files.length + attachments.length > 8) return toast(uiText('每条消息最多添加 8 个附件。'));
   let total = attachments.reduce((sum, a) => sum + a.data.length * 0.75, 0);
   const result = [];
-  try {
-    for (const file of files) {
-      total += file.size;
-      if (file.size > 20 * 1024 * 1024 || total > 40 * 1024 * 1024)
-        throw new Error(uiText('附件过大：单个最多 20 MiB，合计最多 40 MiB。'));
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      result.push({ name: file.name || uiText('附件'), data });
-    }
-    if (state?.session !== targetSession) return toast(uiText('对话已切换，请重新添加附件。'));
-    await addAttachments(result);
-  } catch (error) {
-    fail(error);
+  for (const file of files) {
+    total += file.size;
+    if (file.size > 20 * 1024 * 1024 || total > 40 * 1024 * 1024)
+      throw new Error(uiText('附件过大：单个最多 20 MiB，合计最多 40 MiB。'));
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    result.push({ name: file.name || uiText('附件'), data });
   }
+  return result;
+}
+
+function addBrowserFiles(files) {
+  if (selection) return toast(uiText('正在处理附件…'));
+  if (files.length) addAttachments(files, true);
 }
 
 export function bindComposer() {
@@ -218,18 +257,19 @@ export function bindComposer() {
     }
   };
   $('attach').onclick = () => {
-    fileSession = state?.session;
-    if (window.Native?.pickFile) Native.pickFile();
-    else $('file-input').click();
+    if (window.Native?.pickFile) {
+      fileSession = session;
+      Native.pickFile();
+    } else $('file-input').click();
   };
   $('file-input').onchange = () => {
-    readFiles([...$('file-input').files]);
+    addBrowserFiles([...$('file-input').files]);
     $('file-input').value = '';
   };
   document.addEventListener('paste', (event) => {
     if (event.clipboardData?.files.length && $('overlay').hidden) {
       event.preventDefault();
-      readFiles([...event.clipboardData.files]);
+      addBrowserFiles([...event.clipboardData.files]);
     }
   });
   document.addEventListener('dragover', (event) => {
@@ -244,7 +284,7 @@ export function bindComposer() {
   document.addEventListener('drop', (event) => {
     event.preventDefault();
     document.body.classList.remove('dragging');
-    if (event.dataTransfer.files.length) readFiles([...event.dataTransfer.files]);
+    if (event.dataTransfer.files.length) addBrowserFiles([...event.dataTransfer.files]);
   });
   window.addEventListener('beforeunload', saveDraft);
 }

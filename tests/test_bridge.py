@@ -414,6 +414,38 @@ class BridgeTests(unittest.TestCase):
         self.app.dispatch('rewind', {'id':root,'mode':'both'})
         self.assertEqual('before', file.read_text())
         self.assertEqual(root, self.app.snapshot()['leaf'])
+    def test_image_preview_is_scoped_to_frozen_request_without_leaking_conversion_notes(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFUlEQVR4nGM0S/RiYGBgYGBgYoABAA/6AOUTlqL+AAAAAElFTkSuQmCC'
+        gif = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+        files = [{'name': '图片.png', 'data': png}, {'name': 'x"y.gif', 'data': gif},
+                 {'name': 'notes.txt', 'data': 'aGVsbG8='}]
+        descriptions = self.app.dispatch('attachments', {'attachments': files})
+        self.assertTrue(descriptions[0]['thumbnail'].startswith('UklGR'))
+        note = '<kaipi:attachment name="IMG_20261210_105033.jpg">JPEG → JPEG · 已缩放，长边 4096px 以内</kaipi:attachment>'
+        answer = '冬日街景。\n\n' + note + '\n\n补充一点。'
+        expected = '冬日街景。\n\n补充一点。'
+        reply = Reply(content=[{'type': 'text', 'text': answer}], stop_reason='end_turn', usage=Usage(output=8))
+        with (patch.object(Echo, 'complete', return_value=reply),
+              patch.object(self.app, 'publish', wraps=self.events.put) as publish):
+            state = self.operation('turn', {'text': '请看这张图', 'attachments': files})
+        events = [call.args[0]['data'] for call in publish.call_args_list]
+        self.assertIn(expected, [event['text'] for event in events if event.get('kind') == 'text'])
+        self.assertEqual(state['nodes'][-1]['answer'], expected)
+        turn = state['history'][-1]
+        self.assertEqual(turn['content'], [{'kind': 'text', 'text': expected}])
+        self.assertEqual(turn['files'], [{'kind': 'image', 'name': ''}, {'kind': 'image', 'name': 'x"y.gif'},
+                                        {'kind': 'file', 'name': 'notes.txt'}])
+        self.assertNotIn(png, json.dumps(state))
+        self.assertIn(note, self.app.session.log.state.nodes[turn['id']].payload[-1]['content'][0]['text'])
+        body = dict(id=turn['id'], session=state['session'], index=0)
+        self.assertEqual(self.app.dispatch('attachment.preview', body), {'type': 'image/png', 'data': png})
+        self.assertEqual(self.app.dispatch('attachment.preview', dict(body, thumbnail=True))['data'],
+                         descriptions[0]['thumbnail'])
+        for invalid in [dict(session='other'), dict(index=-1), dict(index=2), dict(index=3), dict(id='unknown')]:
+            with self.assertRaises(ValueError):
+                self.app.dispatch('attachment.preview', {**body, **invalid})
+        self.assertEqual(self.retry()['history'][-1]['files'], turn['files'])
+
     def test_plain_text_attachment_is_validated_and_frozen(self):
         import base64
         attachment = {'name':'notes.txt','data':base64.b64encode(b'project notes').decode()}

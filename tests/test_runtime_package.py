@@ -47,7 +47,7 @@ class RuntimePackageTest(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), self.apk.read(entry), entry)
         self.assertFalse(any(name.startswith('assets/terminal/') for name in self.names))
         self.assertNotIn('assets/runtime/android_tui.py', self.names)
-        for name in ['main.py', 'core_bridge.py']:
+        for name in ['main.py', 'core_bridge.py', 'attachment_views.py']:
             tree = ast.parse(self.apk.read('assets/runtime/' + name).decode())
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):

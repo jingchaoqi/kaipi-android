@@ -1,3 +1,4 @@
+import { wireFiles } from './attachments.js';
 import { connected, request } from '../bridge.js';
 import { state, acceptSnapshot } from '../store.js';
 
@@ -37,6 +38,8 @@ export function syncTurn(changed, source) {
     const attempt = state.latest_attempt;
     live = {
       text: attempt?.input || '',
+      files: attempt?.files,
+      fileNodeId: attempt?.id,
       content: [],
       phase: uiText('任务仍在运行…'),
       retryTarget: attempt && attempt.parent_id !== state.leaf ? state.leaf : null,
@@ -91,8 +94,9 @@ async function submit(op, body, presentation, commit) {
 export function sendTurn(body, commit) {
   return submit(
     'turn',
-    body,
+    { ...body, attachments: wireFiles(body.attachments) },
     {
+      files: body.attachments,
       text: body.text || body.attachments.map((file) => file.name).join('、'),
       phase: uiText('正在准备上下文'),
     },
@@ -108,7 +112,13 @@ export function retryTurn(attempt) {
   return submit(
     'retry',
     {},
-    { text: attempt.input, phase: uiText('正在重新准备上下文'), retryTarget: attempt.id }
+    {
+      text: attempt.input,
+      files: attempt.files,
+      fileNodeId: attempt.id,
+      phase: uiText('正在重新准备上下文'),
+      retryTarget: attempt.id,
+    }
   );
 }
 
