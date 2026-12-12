@@ -1,6 +1,7 @@
 /* Translate UI literals only. Template substitutions (messages, code and names) stay intact. */
 (() => {
   const messages = {
+    '暂时无法读取对话':'Conversation temporarily unavailable',
     '删除文件':'Delete file', '删除这个文件？':'Delete this file?', '删除后无法恢复。':'Deletion cannot be undone.',
     '文件将从当前工作区中永久删除。':'The file will be permanently removed from this workspace.',
     '永久删除':'Delete permanently', '正在删除…':'Deleting…', '已删除。':'Deleted.', '返回列表':'Back to files',
@@ -87,7 +88,7 @@
     '为思路留出更多空间':'Room for more possibilities', '探索分支':'Exploration', '新的起点':'A fresh start',
     '主干上下文 ':'Trunk context ', '累计 $':'Total $', 'kaipi · 本地运行':'kaipi · On device',
     '没有找到这个对话':'No conversations found', '新的思路，会留在这里。':'Your ideas will find a home here.',
-    '执行中…':'Running…', '正在思考…':'Thinking…', '正在思考':'Thinking',
+    '执行中…':'Running…', '无输出':'No output', '正在思考…':'Thinking…', '正在思考':'Thinking',
     '已停止，此节点不进入后续上下文。':'Stopped. This node is excluded from future context.',
     '复制回答':'Copy answer', '从这里探索':'Explore from here', '在上下文树中查看':'Show in context tree', '复制代码':'Copy code',
     '正在执行命令':'Running a command', '正在保存会话':'Saving conversation', '已停止，正在保存':'Stopped. Saving…',

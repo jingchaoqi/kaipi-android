@@ -1,0 +1,275 @@
+import { confirmDialog } from '../components/dialog.js';
+import { $, uiText, uiHtml, icon, esc, toast, fail } from '../components/ui.js';
+import { connected, request } from '../bridge.js';
+import { state, mutate } from '../store.js';
+import { openSettings } from '../settings/providers.js';
+import { renderHeader } from './header.js';
+import { busy, retryTurn, sendTurn, stopTurn } from './turn.js';
+
+// Draft text survives restarts. Attachment bytes only live in this WebView.
+let drafts = {};
+let session = null;
+let attachments = [];
+let fileSession = null;
+let editVersion = 0;
+export let explore = false;
+try {
+  drafts = JSON.parse(localStorage.getItem('kaipi.drafts') || '{}');
+} catch {}
+
+export function saveDraft() {
+  if (!session) return;
+  drafts[session] = { text: $('draft').value, attachments, explore };
+  try {
+    localStorage.setItem(
+      'kaipi.drafts',
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(drafts).map(([id, draft]) => [id, { text: draft.text, explore: draft.explore }])
+        )
+      )
+    );
+  } catch {}
+}
+
+export function activateDraft(id) {
+  if (id === session) return;
+  const editedDuringStartup = !session && editVersion > 0;
+  saveDraft();
+  session = id;
+  if (editedDuringStartup) {
+    saveDraft();
+  } else {
+    const saved = drafts[id] || {};
+    $('draft').value = saved.text || '';
+    attachments = saved.attachments || [];
+    explore = !!saved.explore;
+  }
+  resizeDraft();
+  renderAttachments();
+}
+
+export function setExplore(value) {
+  explore = value;
+  updateComposer();
+  if (state) renderHeader(explore);
+  saveDraft();
+}
+
+function edited() {
+  editVersion++;
+  resizeDraft();
+  updateComposer();
+  saveDraft();
+}
+
+function send(event) {
+  event.preventDefault();
+  if (!connected || !state) return;
+  if (busy()) return stopTurn();
+  const text = $('draft').value.trim();
+  if (!text && !attachments.length) return;
+  if (!state.configured) {
+    toast(uiText('先连接一个模型，让对话开始。'));
+    openSettings();
+    return;
+  }
+  const submitted = { text, attachments: attachments.slice(), explore };
+  const version = editVersion;
+  return sendTurn(submitted, () => {
+    // Edits can arrive before the ACK. Retire only the sent text and files.
+    if (version === editVersion) $('draft').value = '';
+    attachments = attachments.filter((file) => !submitted.attachments.includes(file));
+    resizeDraft();
+    renderAttachments();
+    saveDraft();
+  }).catch(fail);
+}
+
+export function pickedFiles(files) {
+  if (fileSession && fileSession !== session) toast(uiText('对话已切换，请重新添加附件。'));
+  else addAttachments(files);
+  fileSession = null;
+}
+
+export function renderPending() {
+  $('pending').innerHTML = state.pending
+    .map((e) => {
+      const node = state.nodes.find((n) => n.id === e.src_id);
+      return uiHtml`<span class="graft-chip">${icon('graft')}<span>嫁接 ${esc(node?.label || e.src_id)} · ${{ leaf: uiText('问答'), 'leaf+summary': uiText('问答与摘要'), branch: uiText('整条分支') }[e.depth]}</span><button data-unstage="${esc(e.src_id)}" aria-label="移除嫁接" ${busy() ? 'disabled' : ''}>${icon('close')}</button></span>`;
+    })
+    .join('');
+}
+
+function renderAttachments() {
+  $('attachments').innerHTML = attachments
+    .map(
+      (a, index) =>
+        uiHtml`<span class="attachment-chip">${icon('paperclip')}<span>${esc(a.name)}</span><button data-remove-file="${index}" type="button" aria-label="移除 ${esc(a.name)}">${icon('close')}</button></span>`
+    )
+    .join('');
+  updateComposer();
+}
+
+function resizeDraft() {
+  $('draft').style.height = 'auto';
+  $('draft').style.height = Math.min(180, $('draft').scrollHeight) + 'px';
+}
+
+export function updateComposer() {
+  $('cursor-chip').hidden = !connected;
+  $('context-size').hidden = !connected || !state?.configured;
+  $('provider-reminder').hidden = !connected || !!state?.configured;
+  const running = busy();
+  $('send').disabled = !connected || (!running && !$('draft').value.trim() && !attachments.length);
+  $('send').classList.toggle('stopping', running);
+  $('send').innerHTML = icon(running ? 'stop' : 'arrow');
+  $('send').setAttribute('aria-label', running ? uiText('停止生成') : uiText('发送消息'));
+  $('explore-toggle').setAttribute('aria-pressed', String(explore));
+  $('explore-toggle').disabled = running;
+  $('attach').disabled = running || !connected;
+  $('draft').placeholder = running ? uiText('正在生成，你也可以先写下一个想法…') : uiText('写下你的想法…');
+}
+
+export function renderEngineStatus() {
+  $('cursor-chip').hidden = !connected;
+  $('connection').hidden = connected;
+  if (connected) return;
+  $('connection').className = 'connection';
+  $('connection').innerHTML =
+    `<span class="engine-sprout" aria-hidden="true"><i></i><i></i><i></i></span><span>${uiText('正在加载kaipi引擎')}</span>`;
+}
+
+async function addAttachments(files) {
+  const targetSession = state?.session;
+  if (attachments.length + files.length > 8) return toast(uiText('每条消息最多添加 8 个附件。'));
+  try {
+    const all = [...attachments, ...files];
+    await request('attachments', { attachments: all });
+    if (targetSession !== state?.session) return toast(uiText('对话已切换，请重新添加附件。'));
+    attachments = all;
+    renderAttachments();
+    saveDraft();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+async function readFiles(files) {
+  const targetSession = state?.session;
+  if (files.length + attachments.length > 8) return toast(uiText('每条消息最多添加 8 个附件。'));
+  let total = attachments.reduce((sum, a) => sum + a.data.length * 0.75, 0);
+  const result = [];
+  try {
+    for (const file of files) {
+      total += file.size;
+      if (file.size > 20 * 1024 * 1024 || total > 40 * 1024 * 1024)
+        throw new Error(uiText('附件过大：单个最多 20 MiB，合计最多 40 MiB。'));
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      result.push({ name: file.name || uiText('附件'), data });
+    }
+    if (state?.session !== targetSession) return toast(uiText('对话已切换，请重新添加附件。'));
+    await addAttachments(result);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export function bindComposer() {
+  $('composer').onsubmit = send;
+  $('draft').oninput = edited;
+  $('explore-toggle').onclick = () => setExplore(!explore);
+  document.querySelectorAll('.starter').forEach(
+    (button) =>
+      (button.onclick = () => {
+        $('draft').value = button.dataset.prompt;
+        edited();
+        $('draft').focus();
+      })
+  );
+  $('draft').onkeydown = (event) => {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      !matchMedia('(pointer:coarse)').matches
+    ) {
+      event.preventDefault();
+      if (busy()) toast(uiText('当前回合结束后可以发送，草稿会保留。'));
+      else send(event);
+    }
+  };
+  $('pending').onclick = (event) => {
+    const button = event.target.closest('[data-unstage]');
+    if (button) mutate('unstage', { id: button.dataset.unstage }).catch(fail);
+  };
+  $('attachments').onclick = (event) => {
+    const button = event.target.closest('[data-remove-file]');
+    if (button) {
+      attachments.splice(Number(button.dataset.removeFile), 1);
+      renderAttachments();
+      saveDraft();
+    }
+  };
+  $('attach').onclick = () => {
+    fileSession = state?.session;
+    if (window.Native?.pickFile) Native.pickFile();
+    else $('file-input').click();
+  };
+  $('file-input').onchange = () => {
+    readFiles([...$('file-input').files]);
+    $('file-input').value = '';
+  };
+  document.addEventListener('paste', (event) => {
+    if (event.clipboardData?.files.length && $('overlay').hidden) {
+      event.preventDefault();
+      readFiles([...event.clipboardData.files]);
+    }
+  });
+  document.addEventListener('dragover', (event) => {
+    if (event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      document.body.classList.add('dragging');
+    }
+  });
+  document.addEventListener('dragleave', (event) => {
+    if (!event.relatedTarget) document.body.classList.remove('dragging');
+  });
+  document.addEventListener('drop', (event) => {
+    event.preventDefault();
+    document.body.classList.remove('dragging');
+    if (event.dataTransfer.files.length) readFiles([...event.dataTransfer.files]);
+  });
+  window.addEventListener('beforeunload', saveDraft);
+}
+
+export async function retryLatest() {
+  if (busy()) return;
+  if (!connected) return toast(uiText('本地引擎尚未连接，请稍候或重新连接。'));
+  if (!state?.retryable || !state.latest_attempt) return;
+  if (!state.configured) {
+    toast(uiText('先连接一个模型，让对话开始。'));
+    openSettings();
+    return;
+  }
+  const attempt = state.latest_attempt;
+  const retry = async () => {
+    if (!connected || busy() || !state.retryable || state.latest_attempt?.id !== attempt.id)
+      throw new Error(uiText('会话状态已变化，请重新确认。'));
+    await retryTurn(attempt);
+  };
+  if (attempt.has_tools || attempt.status === 'tombstone') {
+    confirmDialog(
+      uiText('重新运行上一轮？'),
+      uiText('本轮可能已执行工具操作。重试会使用当前模型重新开始，已有文件改动不会自动撤销。'),
+      uiText('重新运行'),
+      retry
+    );
+  } else await retry().catch(fail);
+}

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'app/src/main/assets/runtime'
 sys.path.insert(0, str(RUNTIME))
 from core_bridge import Application, android_instructions
+from kaipi.store import Log
 from kaipi import core, providers, graph
 from kaipi.model import Usage
 from kaipi.providers import Reply
@@ -63,6 +64,27 @@ class BridgeTests(unittest.TestCase):
         return self.operation('turn', {'text': text, 'explore': explore})
     def retry(self):
         return self.operation('retry', {})
+
+    def test_inactive_session_summaries_follow_log_changes(self):
+        self.turn()
+        original = self.app.session.log.path
+        self.app.dispatch('new', {})
+        with patch('core_bridge.Log', wraps=Log) as read:
+            self.app.snapshot()
+            self.app.snapshot()
+            self.assertEqual(read.call_count, 0)
+            before = original.read_bytes()
+            original.write_bytes(before + b'{"incomplete":')
+            other = next(item for item in self.app.snapshot()['sessions'] if item['id'] == original.stem)
+            self.assertTrue(other['unavailable'])
+            self.assertEqual(original.read_bytes(), before + b'{"incomplete":')
+            original.write_bytes(before)
+            restored = next(item for item in self.app.snapshot()['sessions'] if item['id'] == original.stem)
+            self.assertEqual(restored['name'], 'Adapter test')
+            self.assertEqual(restored['turns'], 1)
+            self.assertFalse(restored.get('unavailable'))
+            original.unlink()
+            self.assertFalse(any(item['id'] == original.stem for item in self.app.snapshot()['sessions']))
 
     def test_android_environment_is_injected_only_for_new_android_sessions(self):
         self.assertEqual('', android_instructions(self.cwd))

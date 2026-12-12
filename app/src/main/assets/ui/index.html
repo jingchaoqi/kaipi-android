@@ -8,10 +8,18 @@
 <script src="theme.js"></script>
 <script src="locale.js"></script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="styles/navigation.css">
+<link rel="stylesheet" href="styles/conversation.css">
+<link rel="stylesheet" href="styles/composer.css">
+<link rel="stylesheet" href="styles/context.css">
+<link rel="stylesheet" href="styles/dialogs.css">
+<link rel="stylesheet" href="styles/responsive.css">
+<link rel="stylesheet" href="styles/settings.css">
+<link rel="stylesheet" href="styles/workspace.css">
 <script defer src="vendor/marked.js"></script>
 <script defer src="render.js"></script>
 <script defer src="model.js"></script>
-<script defer src="app.js"></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
 <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -83,8 +91,8 @@
     </section>
     <section id="messages" class="messages" aria-label="对话内容"></section>
   </div>
-  <button id="jump-bottom" class="jump-bottom icon-button" aria-label="回到最新消息" hidden><svg><use href="#i-down"/></svg></button>
   <footer class="composer-area">
+    <button id="jump-bottom" class="jump-bottom icon-button" aria-label="回到最新消息" hidden><svg><use href="#i-down"/></svg></button>
     <div id="context-bar" class="context-bar"><div id="connection" class="connection" role="status" aria-live="polite"><span class="engine-sprout" aria-hidden="true"><i></i><i></i><i></i></span><span>正在加载kaipi引擎</span></div><button id="cursor-chip" class="cursor-chip" hidden><span class="status-dot"></span><span>新的起点</span><svg><use href="#i-down"/></svg></button><span id="context-size" hidden>上下文 0 tokens</span><button id="provider-reminder" class="provider-reminder" hidden>首次对话前连接模型</button></div>
     <div id="pending" class="pending"></div>
     <form id="composer" class="composer">

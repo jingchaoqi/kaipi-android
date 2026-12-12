@@ -38,6 +38,12 @@ class RuntimePackageTest(unittest.TestCase):
     def test_gui_entry_and_assets_replace_the_terminal(self):
         for name in ['index.html', 'app.js', 'model.js', 'theme.js', 'style.css', 'render.js', 'locale.js', 'kaipi-logo.svg', 'kaipi-logo-dark.svg', 'vendor/marked.js']:
             self.assertIn('assets/ui/' + name, self.names)
+        ui = ROOT / 'app/src/main/assets/ui'
+        for source in ui.rglob('*'):
+            if source.suffix in ('.css', '.js', '.html') and 'vendor' not in source.parts:
+                entry = 'assets/ui/' + source.relative_to(ui).as_posix()
+                self.assertIn(entry, self.names)
+                self.assertEqual(source.read_bytes(), self.apk.read(entry), entry)
         self.assertFalse(any(name.startswith('assets/terminal/') for name in self.names))
         self.assertNotIn('assets/runtime/android_tui.py', self.names)
         for name in ['main.py', 'core_bridge.py']:

@@ -12,6 +12,11 @@ try {
  await page.goto(url);await page.waitForSelector('#welcome-languages');
  assert.ok((await page.textContent('#dialog-title')).includes('选择你的语言'));
  assert.ok((await page.textContent('#dialog-title')).includes('Choose your language'));
+ // The mandatory first-run surface keeps its own margins, even with mobile dialog rules.
+ const welcome = await page.locator('#dialog').boundingBox();
+ assert.equal(welcome.x,24);
+ assert.equal(welcome.width,390-2*24);
+ assert.equal(await page.locator('#dialog').evaluate(el=>getComputedStyle(el,'::before').display),'none');
  assert.equal(await page.locator('#language-continue').isDisabled(),true);
  assert.equal(await page.locator('[aria-checked=true]').count(),0);
  await page.keyboard.press('Escape');await page.evaluate(()=>window.kaipi.back());

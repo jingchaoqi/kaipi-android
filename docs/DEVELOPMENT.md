@@ -19,6 +19,33 @@ Android Activity / 系统文件选择与剪贴板
 
 每个工作区使用独立 Python 进程与正确的工作目录；HOME 中共享服务商配置。旧版 `tabs` 中的工作区通过侧栏底部的工作区入口继续访问，`.kaipi` 历史不转换、不重写。原有核心包由上游 wheel 原样引入；Android 适配在包外。
 
+## 界面模块
+
+WebView 从本地资源加载原生 JavaScript 模块，入口为 `ui/app.js`。主题和语言脚本在首次绘制前恢复偏好。模块使用相对路径和明确的 `.js` 扩展名，预览与 APK 直接运行同一份源码。
+
+| 模块 | 职责 |
+| --- | --- |
+| `bridge.js` | 连接状态、请求编号、响应匹配、超时和断开清理 |
+| `store.js` | 保存最近一次 core 快照，统一处理修改操作返回的快照 |
+| `conversation/turn.js` | 发送、重试、停止、事件合并和超时后的状态核对 |
+| `conversation/composer.js` | 会话草稿、附件、探索模式和输入控件 |
+| `conversation/messages.js`、`header.js`、`sessions.js` | 消息正文、标题栏和会话列表 |
+| `context/` | 树的布局展示、缩放、节点详情及操作 |
+| `settings/`、`workspace/` | 初次引导、供应商、偏好、版本更新和文件管理 |
+| `components/`、`navigation.js` | 对话框、焦点、提示、侧栏与边缘手势 |
+
+界面只读 core 快照。发送和重试从提交起共用同一回合对象，控件通过 `busy()` 判断能否操作。停止只发出请求，收到 `settled` 快照后再开放下一轮。确认超时时只查询状态，迟到的响应不能影响其他回合。引擎首次就绪时保留用户已输入的内容，提交确认只清理本轮的附件和未经后续编辑的文字。
+
+对话视图按路径复用开头连续且展示内容未变的回合。重试按钮单独更新，运行中的新内容按事件顺序追加。工具展开状态跟随回合和调用顺序，同名命令互不影响。新增历史消息字段时，若它会影响渲染，请同步检查 `sameTurn` 的比较条件。
+
+弹窗关闭时移除表单。异步操作完成后，只有原控件仍在当前弹窗中，才能关闭弹窗或更新表单。供应商草稿仅供同一次编辑时切换服务商使用。
+
+侧栏沿用 core 提供的会话顺序和标题。当前会话直接读内存，其他会话按文件身份、大小和时间缓存名称与轮数。无法解析的非当前日志在侧栏标记不可用，后续快照可重新读取。应用层不会修复或重写日志。
+
+`style.css` 定义基础样式和主题变量，`styles/` 按组件组织样式。通用窄屏规则先加载，首次引导和文件确认层再定义各自的布局。旧版 WebView 对 `inset` 和 Flexbox 的 `gap` 支持有限，修改浮层或按钮时需检查实际触摸范围和间距。
+
+Markdown 由 `render.js` 渲染。旧版 WebView 缺少 Marked 所需的 `Array.prototype.at` 时，应用在自己的页面内提供兼容实现。单段解析失败时，显示经过 HTML 转义的原文，其他回合仍可阅读。
+
 ## core 边界约定
 
 kaipi Android 不得修改任何 kaipi 层的代码，只能原样引入上游版本。
@@ -132,6 +159,7 @@ python3 scripts/test-android.py --suite full
 ```sh
 npx playwright install chromium
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/gui.mjs
+KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/conversation.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/onboarding.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/retry.mjs
 KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/platform-ui.mjs
@@ -151,7 +179,7 @@ KAIPI_TEST_PYTHON=.tools/host-tests/bin/python node tests/workspace-files.mjs
 
 - 平台：62 项 JVM/Robolectric 用例（60 通过，2 项按 Android API 条件跳过），覆盖 Android 9/13 的亮屏窗口生命周期、完成/失败/取消、迟到确认、公开 Downloads、下载复用、安装授权/取消、文件丢失、APK 替换和摘要拒绝，以及文件路径边界、只读分享、Downloads 保存/失败清理、ZIP 资源保留、独立预览无桥接接口与亮屏状态。预览页测试覆盖保存/分享触觉反馈、保存中禁用、中英成功/失败 Toast 和重名后的真实保存位置。更新菜单的中英/主题/窄屏及语言图标对齐、键盘展开标题位置回归通过。Robolectric 结果不等同于真机安装器验收。
 
-- 主机：17 项桥接集成测试、3 项树布局测试通过；桥接回归覆盖非 UTF-8 stdout/stderr、正常中文、对话完成、历史重载及继续下一轮，以及重试的快照恢复、身份保持、并发占用和上下文拒绝。浏览器端到端验证了会话、树操作、停止、草稿、HTML 安全渲染、主题保存与系统跟随、窄屏键盘和减少动态效果；重试浏览器测试还覆盖失败卡片、附件、刷新恢复、草稿、双击防重、确认超时、工具确认和中英主题切换。
+- 主机：18 项桥接集成测试、3 项树布局测试通过；桥接回归覆盖历史列表缓存失效、异常日志隔离、非 UTF-8 stdout/stderr、正常中文、对话完成、历史重载及继续下一轮，以及重试的快照恢复、身份保持、并发占用和上下文拒绝。浏览器端到端验证了会话、树操作、停止、加载期与发送确认期的草稿、HTML 安全渲染、主题保存与系统跟随、窄屏键盘和减少动态效果；重试浏览器测试还覆盖失败卡片、附件、刷新恢复、草稿、双击防重、确认超时、工具确认和中英主题切换。
 - 双架构 debug APK 构建、7 项 APK 完整性/ABI/上游 wheel 一致性及固定签名检查通过；Android lint 为 0 errors、3 warnings。
 - 此前版本的 Android 11 x86_64 软件模拟器验收：GUI 与真实 core 连接成功，旧工作区恢复；独立 CPython、原生模块、shell、Git 快照/回退、会话保存、可信 HTTPS 与拒绝不可信证书、Anthropic/OpenAI 兼容模型请求、桥接执行与主题持久化均通过。模型是本地 mock，没有使用真实服务商 API key。
 - 云环境无 KVM，软件模拟器上的初次导入明显慢于正常设备；此结果不代表真机启动性能或中文输入法已验收。
