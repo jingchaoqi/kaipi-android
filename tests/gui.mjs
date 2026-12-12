@@ -13,20 +13,41 @@ try {
   browser = await chromium.launch({executablePath:process.env.CHROMIUM_BIN || undefined, headless:true, args:['--no-sandbox']});
   const page = await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const errors=[]; page.on('pageerror', error => errors.push(error.message));
-  // WebView 83 ignores the inset shorthand. Exercise the mobile flow with that parser behavior.
-  await page.route('**/style.css', async route => {
+  // WebView 83 lacks Array.at (used by Marked) and ignores the inset shorthand.
+  await page.addInitScript(() => { delete Array.prototype.at; });
+  await page.route('**/*.css', async route => {
     const response = await route.fetch();
     const css = (await response.text()).replace(/([{;]\s*)inset\s*:[^;}]+/g, '$1');
     await route.fulfill({response, body: css});
   });
   await page.goto(url);
+  // Older WebViews align button children to the start and ignore flex gaps.
+  await page.addStyleTag({content: 'button {align-items:flex-start} .tree-node,.inspector-stats,.assistant-meta,.cursor-chip {gap:0 !important}'});
   await page.waitForSelector('.turn');
   await page.waitForFunction(()=>document.getElementById('connection').hidden);
   assert.equal(await page.locator('.turn').count(),3);
+  assert.ok(await page.locator('.turn .markdown li').count() > 0);
+  const table = await page.evaluate(() => KaipiRender.markdown('| a | b |\n|---|---|\n| c | d |'));
+  assert.match(table, /<td>c<\/td>/);
+  // Failure in one block degrades to safe text instead of breaking the entire render.
+  const fallback = await page.evaluate(() => {
+    const original = window.marked;
+    try {
+      window.marked = {...original, parse() { throw new Error('parser fixture'); }};
+      return KaipiRender.markdown('**plain**\n<button id="fake">hello</button>');
+    } finally { window.marked = original; }
+  });
+  assert.match(fallback,/\*\*plain\*\*<br>&lt;button/);
+  assert.doesNotMatch(fallback,/<button/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
   await page.click('#tree-toggle');
   await page.waitForFunction(()=>document.querySelectorAll('.tree-node').length===6);
   await page.locator('.tree-node').filter({hasText:'N3'}).click();
+  assert.ok(await page.locator('.tree-node').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth)));
+  for(const selector of ['.inspector-stats','.assistant-meta','.cursor-chip']) {
+    const spacing=await page.locator(selector).first().evaluate(row=>row.children[1].getBoundingClientRect().left-row.children[0].getBoundingClientRect().right);
+    assert.ok(spacing>=5,selector+' lost its spacing on older WebViews');
+  }
   await page.click('[data-node-action="go"]');
   await page.waitForFunction(()=>document.getElementById('cursor-chip').textContent.includes('N3'));
   assert.equal(await page.locator('.turn').count(),3);

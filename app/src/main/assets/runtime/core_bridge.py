@@ -66,6 +66,7 @@ class Application:
         self.session = core.Session(cwd, app_instructions=self.app_instructions if not list_sessions(cwd) else None)
         self.publish = publish
         self.worker: threading.Thread | None = None
+        self._summaries: dict[Path, tuple[tuple[int, ...], str, int]] = {}
         self.turn_error = ''
 
     def event(self, event: core.Event) -> None:
@@ -96,6 +97,34 @@ class Application:
         self.worker.start()
         return {'accepted': True}
 
+    def session_list(self) -> list[dict[str, Any]]:
+        """Build sidebar rows under the snapshot lock. Never cache a log or its payload."""
+        current = self.session.log
+        rows = []
+        summaries = {}
+        for path in reversed(list_sessions(self.session.cwd)):
+            row = {'id': path.stem, 'current': path == current.path}
+            if path == current.path:
+                name, turns = core.session_title(current.state), len(current.state.nodes)
+            else:
+                try:
+                    stat = path.stat()
+                    revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                    cached = self._summaries.get(path)
+                    if cached and cached[0] == revision:
+                        _, name, turns = cached
+                    else:
+                        state = Log(path).state
+                        name, turns = core.session_title(state), len(state.nodes)
+                    summaries[path] = (revision, name, turns)
+                except (OSError, ValueError, KeyError):
+                    # A damaged inactive session must not block ready/settled for the active one.
+                    rows.append({**row, 'name': path.stem, 'turns': 0, 'unavailable': True})
+                    continue
+            rows.append({**row, 'name': name, 'turns': turns})
+        self._summaries = summaries
+        return rows
+
     def snapshot(self) -> dict[str, Any]:
         s = self.session
         with s.lock:
@@ -105,11 +134,7 @@ class Application:
             data['history'] = [self.turn_view(n) for n in graph.lineage(state, leaf) if n.payload] if leaf else []
             latest = next(reversed(state.nodes.values()), None)
             data['latest_attempt'] = self.turn_view(latest) if latest else None
-            data['sessions'] = []
-            for path in reversed(list_sessions(s.cwd)):
-                log = s.log if path == s.log.path else Log(path)
-                data['sessions'].append({'id': path.stem, 'name': core.session_title(log.state),
-                                         'turns': len(log.state.nodes), 'current': path == s.log.path})
+            data['sessions'] = self.session_list()
             data['configured'] = bool(providers.configured_models())
             data['turn_error'] = self.turn_error
             preferences = settings.read()
