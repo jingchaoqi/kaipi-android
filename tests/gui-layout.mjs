@@ -93,6 +93,9 @@ function checkLayout(view) {
   row('#explore-toggle', '#send', 8);
   composerButton('#attach', 30, 17);
   const button = composerButton('#send', 34, 18);
+  const explore = rect('#explore-toggle');
+  check(near(explore.top, button.top) && near(explore.bottom, button.bottom),
+    `explore height ${explore.height} does not match send/stop height ${button.height}`);
   check(near(button.right, rect('#draft').right), 'send/stop button no longer aligned with the draft');
   if (view === 'keyboard') {
     const jump = target('#jump-bottom');
@@ -124,6 +127,11 @@ async function exercise(page, url, width, height) {
     return page.evaluate(checkLayout, view);
   };
   const idle = await measure('idle');
+  const explore = page.locator('#explore-toggle');
+  if (await explore.getAttribute('aria-pressed') === 'false') await explore.tap();
+  await page.hover('#attach');
+  assert.equal(await explore.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await measure('explore'), idle);
   await page.fill('#draft', 'Test');
   assert.deepEqual(await measure('send'), idle);
   await page.tap('#send');

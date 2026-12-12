@@ -94,6 +94,9 @@
   justify-content: space-between;
   align-items: center;
 }
+.composer-tools button {
+  height: 34px;
+}
 .composer-left {
   display: flex;
   align-items: center;
@@ -101,7 +104,6 @@
 .composer-left > .icon-button {
   margin-right: 7px;
   width: 30px;
-  height: 34px;
   border-radius: 8px;
 }
 .composer-left svg {
@@ -112,7 +114,7 @@
   display: flex;
   align-items: center;
   font-size: 10px;
-  padding: 7px 9px;
+  padding: 0 9px;
   border-radius: 7px;
   transition:
     background 0.2s,
@@ -130,7 +132,6 @@
   color: var(--purple);
 }
 .send {
-  height: 34px;
   width: 34px;
   display: flex;
   align-items: center;
