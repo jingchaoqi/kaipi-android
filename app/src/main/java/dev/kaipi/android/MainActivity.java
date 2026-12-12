@@ -89,7 +89,14 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() { visible = false; updates.setVisible(false); updateScreenAwake(); super.onStop(); }
     @Override protected void onResume() { super.onResume(); updates.resumed(); }
     private void deliver(String json) {
-        runOnUiThread(() -> { if (!destroyed) web.evaluateJavascript("window.kaipi.receive(" + JSONObject.quote(json) + ")", null); });
+        deliver(json, generation);
+    }
+    private void deliver(String json, int selected) {
+        String script = "window.kaipi.receive(" + JSONObject.quote(json) + ")";
+        runOnUiThread(() -> {
+            if (!destroyed && generation == selected)
+                web.evaluateJavascript(script, null);
+        });
     }
     private void platformEvent(String event, Object data) {
         try { deliver(new JSONObject().put("event", event).put("data", data).toString()); }
@@ -191,6 +198,9 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < intent.getClipData().getItemCount(); i++) uris.add(intent.getClipData().getItemAt(i).getUri());
         }
         else if (intent.getData() != null) uris.add(intent.getData());
+        if (uris.isEmpty()) return;
+        // Give feedback before a slow document provider starts streaming bytes.
+        platformEvent("filesLoading", uris.size());
         int selected = generation;
         files.execute(() -> {
             JSONArray resultFiles = new JSONArray();
@@ -213,7 +223,9 @@ public final class MainActivity extends Activity {
                         resultFiles.put(new JSONObject().put("name", name).put("data", android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)));
                     }
                 }
-                runOnUiThread(() -> { if (!destroyed && generation == selected) platformEvent("files", resultFiles); });
+                // Encode large payloads off the UI thread, so the pending chips can paint.
+                String json = new JSONObject().put("event", "files").put("data", resultFiles).toString();
+                deliver(json, selected);
             } catch (Exception error) { runOnUiThread(() -> { if (!destroyed && generation == selected) platformEvent("fileError", "无法读取附件，或文件超过大小限制。"); }); }
         });
     }

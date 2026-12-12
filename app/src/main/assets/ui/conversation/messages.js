@@ -1,3 +1,4 @@
+import { showFiles, detachFiles } from './attachments.js';
 import { retryLatest } from './composer.js';
 import { $, uiText, uiHtml, icon, esc, brandImage, copy } from '../components/ui.js';
 import { connected } from '../bridge.js';
@@ -109,6 +110,7 @@ function sameTurn(a, b) {
       a.status === b.status &&
       a.input === b.input &&
       a.cost === b.cost &&
+      JSON.stringify(a.files) === JSON.stringify(b.files) &&
       M.usageTotal(a.usage) === M.usageTotal(b.usage) &&
       a.content.length === b.content.length &&
       a.content.every((part, i) => part.kind === b.content[i].kind && part.text === b.content[i].text))
@@ -146,7 +148,10 @@ export function renderHistory() {
     row.turn = turn;
     keep++;
   }
-  while (messages.childElementCount > keep) messages.lastElementChild.remove();
+  while (messages.childElementCount > keep) {
+    detachFiles(messages.lastElementChild);
+    messages.lastElementChild.remove();
+  }
   const previousLive = liveRow;
   liveRow = null;
   for (let i = keep; i < turns.length; i++) {
@@ -160,11 +165,12 @@ export function renderHistory() {
           ? previousLive.element
           : null;
     const element = appendRow(historyHTML(turn, retry), previous);
+    showFiles(element, turn.files, turn.id);
     historyRows[i] = { element, turn, language, retry };
   }
   historyRows.length = turns.length;
   const unfinished = unfinishedAttempt();
-  if (unfinished) appendRow(unfinishedHTML(unfinished));
+  if (unfinished) showFiles(appendRow(unfinishedHTML(unfinished)), unfinished.files, unfinished.id);
   if (live) renderLive();
 }
 
@@ -192,6 +198,7 @@ export function renderLive() {
         <span class="${connected ? 'busy-shimmer' : ''}"></span>
       </div>
     </article>`);
+    showFiles(element, live.files, live.fileNodeId);
     liveRow = { element, turn: live, rendered: 0 };
   }
   const article = liveRow.element;

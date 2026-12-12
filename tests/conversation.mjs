@@ -161,6 +161,53 @@ try {
   await page.click('#dialog-close');
   assert.equal(await page.locator('#provider-key').count(), 0);
 
+  // Android returns from the picker before the document provider has read the file.
+  // Hold validation too, without focusing the textarea or opening the keyboard.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFUlEQVR4nGM0S/RiYGBgYGBgYoABAA/6AOUTlqL+AAAAAElFTkSuQmCC';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.fill('#draft', '这张图片里有什么？');
+  await page.evaluate(() => {
+    Native.pickFile = () => kaipi.receive({ event: 'filesLoading', data: 1 });
+  });
+  await page.click('#attach');
+  assert.ok(await page.isVisible('.attachment-chip.preparing'));
+  assert.ok(await page.isDisabled('#send'));
+  await page.evaluate(() => kaipi.receive({ event: 'fileError', data: '附件读取失败' }));
+  assert.equal(await page.locator('.attachment-chip').count(), 0);
+  assert.equal(await page.inputValue('#draft'), '这张图片里有什么？');
+  assert.ok(await page.isEnabled('#send'));
+  const validated = await hold('attachments');
+  await page.click('#attach');
+  await page.evaluate((data) => kaipi.receive({
+    event: 'files', data: [{ name: '照片.png', data }],
+  }), png);
+  assert.equal(await page.textContent('.attachment-chip.preparing'), '照片.png');
+  assert.ok(await page.isDisabled('#send'));
+  assert.ok(await page.isDisabled('#attach'));
+  await validated();
+  await page.waitForSelector('.attachment-chip img');
+  assert.ok(await page.isEnabled('#send'));
+  assert.ok(await page.evaluate(() => document.activeElement !== document.getElementById('draft')));
+  await page.click('#send');
+  await page.waitForSelector('#live-turn .sent-image img');
+  await page.waitForFunction(() => !document.querySelector('#live-turn'));
+  const checkImage = async () => {
+    await page.waitForSelector('.sent-image img');
+    const question = page.locator('.turn-question').last();
+    assert.equal(await question.locator('.question-bubble').textContent(), '这张图片里有什么？');
+    const tile = question.locator('.sent-image');
+    await tile.click();
+    await page.waitForSelector('.image-preview img');
+    assert.equal(await page.getAttribute('.image-preview img', 'src'), 'data:image/png;base64,' + png);
+    await page.evaluate(() => kaipi.back());
+    assert.ok(await page.isHidden('#overlay'));
+  };
+  await checkImage();
+  await page.reload();
+  await ready();
+  await checkImage();
+  assert.ok(!(await page.evaluate(() => localStorage.getItem('kaipi.drafts'))).includes(png));
+
   // Long drafts and eight attachments with the IME raised on a small phone.
   await page.fill('#draft', '多行文字\n'.repeat(20));
   await page.setInputFiles(

@@ -205,6 +205,26 @@
   color: var(--accent-text);
   border-color: var(--line);
 }
+.attachment-chip img {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.attachment-chip.preparing {
+  min-height: 34px;
+}
+.attachment-chip.preparing i {
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: preparing-file .8s linear infinite;
+}
+@keyframes preparing-file {
+  to { transform: rotate(360deg); }
+}
 .attachment-chip span,
 .graft-chip span {
   margin: 0 6px;

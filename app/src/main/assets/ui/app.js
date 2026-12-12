@@ -18,7 +18,9 @@ import {
   explore,
   renderEngineStatus,
   renderPending,
+  filesLoading,
   pickedFiles,
+  clearFileSelection,
   updateComposer,
 } from './conversation/composer.js';
 import {
@@ -81,6 +83,7 @@ function progress(event) {
 function disconnected(text) {
   disconnect(text);
   interruptTurn();
+  clearFileSelection();
   updateComposer();
   if (state) renderHistory();
   $('connection').hidden = false;
@@ -115,10 +118,14 @@ function receive(event, data) {
     case 'disconnected':
       disconnected(data);
       break;
+    case 'filesLoading':
+      filesLoading(data);
+      break;
     case 'files':
       pickedFiles(data);
       break;
     case 'fileError':
+      clearFileSelection();
       toast(data);
       break;
     case 'workspaces':

@@ -135,6 +135,8 @@
     '将随系统自动切换浅色与深色。':'Light and dark appearance will follow your system.', '主题已应用，关闭后仍会保留。':'Appearance saved. Your choice stays with you.',
     '给这段思路起个名字':'Name this conversation', '对话名称':'Conversation name', '保存名称':'Save name',
     '当前只有一个本地工作区。':'You have one local workspace.', '本地工作区':'Local workspace', '请先结束当前回合再切换工作区。':'Finish the current turn before switching workspace.',
+    '正在读取附件…':'Reading attachment…', '正在处理附件…':'Preparing attachment…',
+    '图片':'Image', '预览图片':'Preview image', '正在加载图片…':'Loading image…', '无法预览这张图片':'Unable to preview this image',
     '每条消息最多添加 8 个附件。':'Add up to 8 attachments per message.', '附件过大：单个最多 20 MiB，合计最多 40 MiB。':'Files may be up to 20 MiB each and 40 MiB in total.',
     '已复制。':'Copied.', '复制暂不可用。':'Copy is unavailable right now.', '当前回合结束后可以发送，草稿会保留。':'Send after this turn finishes. Your draft is saved.',
     '取消':'Cancel', '关闭对话框':'Close dialog', '服务商':'Provider', '提供商':'Provider', '已连接':'Connected', '等待模型':'Waiting for model', '生成标题':'Naming conversation',
