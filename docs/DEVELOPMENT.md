@@ -122,10 +122,10 @@ CI 的 APK 检查会验证签名并比对该指纹，发现变化即失败；Git
 更新 core：
 
 ```sh
-python3 scripts/update-core.py v0.2.5
+python3 scripts/update-core.py v0.3.0
 ```
 
-当前引入 kaipi core **0.2.5**，固定上游 `5b761285c9a38ea46c9cf8b11e60471dab8cc953`。打包文件已与官方 release wheel 逐字节核对一致。脚本原样引入 wheel 和发行元数据，记录精确提交、许可证与依赖锁文件。更新后需重新构建运行时并验证桥接、Android 原生依赖和 APK。不要直接修改 `runtime/kaipi/`。
+当前引入 kaipi core **0.3.0**，固定上游 `b02ec42e80243bf5febdb7230e5d409bc67467ec`。打包文件已与官方 release wheel 逐字节核对一致。脚本原样引入 wheel 和发行元数据，记录精确提交、许可证与依赖锁文件。更新后需重新构建运行时并验证桥接、Android 原生依赖和 APK。不要直接修改 `runtime/kaipi/`。
 
 安装新 APK 时，运行时代码根据内容摘要更新，HOME、工作区和 GUI 文本草稿保留。应用内「检查更新」更新的是整个 Android release APK，core 随 APK 原样更新，不独立在线替换。
 

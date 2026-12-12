@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from io import StringIO
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from typing import Any
 
@@ -37,7 +38,7 @@ from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
-from prompt_toolkit.widgets import Label, RadioList
+from prompt_toolkit.widgets import Label
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.padding import Padding
@@ -52,6 +53,7 @@ from kaipi import (
     graph,
     history,
     ledger,
+    menus,
     update,
     views,
 )
@@ -78,7 +80,6 @@ PHASES = (
 )
 PHASE_WIDTH = 8  # Chinese uses four full-width characters; English is measured at render time.
 QUEUE_LIMIT = 3
-QUEUE_COMMAND = ("continue", "", "跳过未完成轮次，执行排队消息（仅终端）")
 QUEUE_FULL = "最多可排队 3 条消息，当前输入已保留 · ↑ 撤回最新排队消息"
 
 
@@ -190,7 +191,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                 max(1, width - 2),
                 collapse=False,
             )
-            fragments.append(("", ("▸ " if i == index else "  ") + text))
+            fragments.append(("", (menus.MARK + " " if i == index else "  ") + text))
             if i < len(rows) - 1:
                 fragments.append(("", "\n"))
         return FormattedText(fragments)
@@ -227,7 +228,10 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                 [
                     Label(tr("回退到节点") if rewind else tr("会话树 · 选择继续的位置")),
                     Window(
-                        control, height=Dimension(max=10), dont_extend_height=True, cursorline=True
+                        control,
+                        height=Dimension(max=menus.MAX_ROWS),
+                        dont_extend_height=True,
+                        cursorline=True,
                     ),
                     Window(height=1),
                     Label(details),
@@ -240,7 +244,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
             ),
             focused_element=control,
         ),
-        style=Style.from_dict({"cursor-line": "bg:#30343b fg:#f3f4f6"}),
+        style=menus.STYLE,
         full_screen=False,
         erase_when_done=True,
     )
@@ -264,47 +268,19 @@ def pick_session(s: core.Session) -> str | None:
     def label(line: str) -> str:
         return short_line(line, max(1, get_app().output.get_size().columns - 5))
 
-    choices: RadioList[str] = RadioList(
-        [(p.stem, partial(label, line)) for p, line in rows],
-        default=s.log.path.stem,
-        select_on_focus=True,
-        open_character="",
-        select_character="▸",
-        close_character="",
-        show_cursor=False,
-    )
-    kb = KeyBindings()
-
-    @kb.add("enter", eager=True)
-    def accept(event: Any) -> None:
-        event.app.exit(result=choices.current_value)
-
-    @kb.add("escape", eager=True)
-    @kb.add("c-c")
-    @kb.add("c-d")
-    def cancel(event: Any) -> None:
-        event.app.exit(result=None)
-
-    app: Application[str | None] = Application(
-        layout=Layout(
-            HSplit(
-                [
-                    Label(tr("这个目录里的对话")),
-                    HSplit([choices], height=Dimension(max=10)),
-                    Label(tr("↑↓ 选择 · Enter 进入 · Esc 取消")),
-                ]
-            ),
-            focused_element=choices,
-        ),
-        key_bindings=kb,
-        style=Style.from_dict({"radio-selected": "bg:#30343b fg:#f3f4f6 bold"}),
-        full_screen=False,
-        erase_when_done=True,
-    )
     try:
-        return app.run()
+        return menus.select(
+            tr("这个目录里的对话"),
+            [(p.stem, partial(label, line)) for p, line in rows],
+            s.log.path.stem,
+            tr("↑↓ 选择 · Enter 进入 · Esc 取消"),
+        )
     except (EOFError, KeyboardInterrupt):
         return None
+
+
+def _is_question(text: str) -> bool:
+    return not text.startswith("/") or views.slash_parts(text)[0] == "explore"
 
 
 class SlashCompleter(Completer):
@@ -321,23 +297,24 @@ class SlashCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/") or (len(text) > 1 and not text[1].isalpha()):
             return
-        head, _, rest = text[1:].partition(" ")
-        if not _:  # still typing the command itself
-            commands = (
-                sorted([*views.COMMANDS, QUEUE_COMMAND], key=lambda command: command[0] != "help")
-                if text == "/"
-                else [*views.COMMANDS, QUEUE_COMMAND]
-            )
-            for name, args, what in commands:
+        commands = views.TUI_COMMANDS
+        head, space, rest = text[1:].partition(" ")
+        if not space:  # still typing the command itself
+            names = sorted(commands, key=lambda n: n != "help") if not head else commands
+            for name in names:
                 if name.startswith(head):
+                    spec = commands[name]
                     yield Completion(
-                        f"/{name} " if args else f"/{name}",
+                        f"/{name} " if spec.args else f"/{name}",
                         start_position=-len(text),
-                        display=f"/{name} {tr(args)}".strip(),
-                        display_meta=tr(what),
+                        display=spec.usage(name),
+                        display_meta=tr(spec.description),
                     )
             return
-        if head == "resume" and " " not in rest.strip():
+        if head not in commands or " " in rest.strip():
+            return
+        target = commands[head].target
+        if target == "session":
             for p, line in views.session_rows(self.s.cwd, self.s.log.path.name):
                 sid = views.short(p.stem)
                 if sid.startswith(rest) or p.stem.startswith(rest):
@@ -345,7 +322,7 @@ class SlashCompleter(Completer):
                         sid, start_position=-len(rest), display=sid, display_meta=line[8:]
                     )
             return
-        if head in views.NODE_ARG and " " not in rest.strip():
+        if target == "node":
             state = self.s.log.state
             for n in sorted(state.nodes.values(), key=lambda n: n.seq, reverse=True):
                 if n.status not in ("live", "archived"):
@@ -365,6 +342,25 @@ class SlashCompleter(Completer):
 class QueuedInput:
     text: str
     attachments: dict[str, attachments.Attachment]
+
+
+@dataclass
+class _Paste:
+    jobs: list[tuple[list[Path] | None, str | None]]
+    submit: bool = False
+
+
+def _read_paste(paths: list[Path] | None) -> tuple[list[attachments.Attachment], str]:
+    if paths is None:
+        items, text = attachments.clipboard()
+        if items:
+            return items, ""
+        if not text:
+            raise ValueError(tr("剪贴板为空"))
+        paths = attachments.pasted_paths(text)
+        if not paths:
+            return [], text
+    return [attachments.Attachment.read(p) for p in paths], ""
 
 
 class Terminal:
@@ -397,82 +393,28 @@ class Terminal:
         self._attachment_seq = {"image": 0, "file": 0}
         self.notice = ""
         self._exit_requested_at: float | None = None
-        self._pasting = False
-        self._submit_after_paste = False
-        paste_jobs: list[
-            tuple[Callable[[], tuple[list[attachments.Attachment], str]], str | None]
-        ] = []
+        self._paste: _Paste | None = None
+        self._setup_prompt()
+
+    def _key_bindings(self) -> KeyBindings:
         kb = KeyBindings()
-
-        def start_paste(
-            event: Any,
-            load: Callable[[], tuple[list[attachments.Attachment], str]],
-            replace: str | None = None,
-        ) -> None:
-            paste_jobs.append((load, replace))
-            if self._pasting:
-                return
-            self._pasting = True
-            self._cancel_paste = False
-            self.notice = tr("正在读取附件…")
-
-            async def read() -> None:
-                ok = True
-                failure = ""
-                try:
-                    while paste_jobs:
-                        job, original = paste_jobs.pop(0)
-                        try:
-                            items, text = await asyncio.to_thread(job)
-                            if self._cancel_paste:
-                                paste_jobs.clear()
-                                self.notice = tr("已取消添加附件")
-                                break
-                            if items:
-                                buffer = self.session.default_buffer
-                                if original is not None and buffer.text == original:
-                                    buffer.text = ""
-                                self.add_attachments(items)
-                            elif text:
-                                self.paste_text(text)
-                                if self.notice and not self.notice.endswith(
-                                    tr(" · 回车发送 · 退格移除")
-                                ):
-                                    failure = self.notice
-                                    ok = False
-                            else:
-                                failure = tr("剪贴板为空")
-                                ok = False
-                        except (ValueError, OSError) as e:
-                            failure = str(e)
-                            ok = False
-                finally:
-                    if failure:
-                        self.notice = failure
-                    self._pasting = False
-                    submit, self._submit_after_paste = self._submit_after_paste, False
-                    event.app.invalidate()
-                if submit and ok:
-                    _enter(event)
-
-            event.app.create_background_task(read())
 
         @kb.add(Keys.BracketedPaste)
         def _paste(event: Any) -> None:
-            paths = attachments.pasted_paths(event.data)
-            if paths:
-                start_paste(event, lambda: ([attachments.Attachment.read(p) for p in paths], ""))
+            if paths := attachments.pasted_paths(event.data):
+                self._start_paste(paths)
             else:
-                self.paste_text(event.data)
+                self._insert_text(event.data)
 
         @kb.add("c-v", eager=True)
         def _clipboard(event: Any) -> None:
-            start_paste(event, attachments.clipboard)
+            self._start_paste()
 
         @kb.add("backspace")
         def _backspace(event: Any) -> None:
-            if self._pasting:
-                self._cancel_paste = True
+            if self._paste:
+                self._paste = None
+                self.notice = tr("已取消添加附件")
                 return
             buffer = event.current_buffer
             marker = next(
@@ -486,56 +428,10 @@ class Terminal:
 
         @kb.add("enter")
         def _enter(event: Any) -> None:
-            if self._pasting:
-                self._submit_after_paste = True
-                return
-            buffer = event.current_buffer
-            state = buffer.complete_state
-            if state and state.current_completion:
-                # Enter accepts the highlighted command or argument before submitting.
-                self._selecting = True
-                try:
-                    buffer.apply_completion(state.current_completion)
-                finally:
-                    self._selecting = False
-            text = buffer.text.strip()
-            if not text:
-                if not self.running:
-                    buffer.validate_and_handle()
-                return
-            question = not text.startswith("/") or text.split()[0] == "/explore"
-            if self.running and not question:
-                self.notice = tr("请等待当前轮次结束后再执行命令；Esc 可停止")
-                return
-            queueing = question and (self.running or self.paused or bool(self.pending))
-            if queueing and len(self.pending) >= QUEUE_LIMIT:
-                self.notice = tr(QUEUE_FULL)
-                return
-            # Some terminal emulators insert dragged file paths without bracketed paste.
-            # An entire file selection still counts as an explicit attachment gesture.
-            if not any(marker in buffer.text for marker in self.attachments):
-                paths = attachments.pasted_paths(buffer.text)
-                if paths:
-                    start_paste(
-                        event,
-                        lambda: ([attachments.Attachment.read(p) for p in paths], ""),
-                        replace=buffer.text,
-                    )
-                    self._submit_after_paste = True
-                    return
-            if (
-                any(marker in buffer.text for marker in self.attachments)
-                and buffer.text.startswith("/")
-                and not buffer.text.startswith("/explore ")
-            ):
-                self.notice = tr("附件请随问题发送；也可使用 /explore 问题")
-                return
-            if queueing:
-                items = {m: a for m, a in self.attachments.items() if m in text}
-                self.pending.append(QueuedInput(self.collect_input(text), items))
-                buffer.reset(append_to_history=True)
-                return
-            buffer.validate_and_handle()
+            if self._paste:
+                self._paste.submit = True
+            else:
+                self._submit(event.current_buffer)
 
         has_candidates = Condition(lambda: self.session.default_buffer.complete_state is not None)
 
@@ -608,14 +504,17 @@ class Terminal:
 
                 event.app.loop.call_later(3, expire)
 
+        return kb
+
+    def _setup_prompt(self) -> None:
         self.session: PromptSession[str] = PromptSession(
             message=self.message,
-            history=FileHistory(str(kaipi_dir(s.cwd) / "history")),
+            history=FileHistory(str(kaipi_dir(self.s.cwd) / "history")),
             bottom_toolbar=self.toolbar,
             completer=self.completer,
             complete_while_typing=False,
             reserve_space_for_menu=0,  # one line at rest; the menu makes room when it opens
-            key_bindings=kb,
+            key_bindings=self._key_bindings(),
             # the bar carries its own colours; the default reverse video would fight them
             style=Style.from_dict({"bottom-toolbar": "noreverse"}),
             refresh_interval=0,  # a timer is needed only while a turn runs
@@ -636,7 +535,7 @@ class Terminal:
             HSplit(
                 [
                     Window(),
-                    CompletionsMenu(max_height=10, scroll_offset=1),
+                    CompletionsMenu(max_height=menus.MAX_ROWS, scroll_offset=1),
                     Window(
                         FormattedTextControl(self.queue_rows),
                         height=lambda: (
@@ -654,11 +553,96 @@ class Terminal:
         self.session.default_buffer.on_text_changed += self.refresh_completions
         self.session.default_buffer.on_cursor_position_changed += self.refresh_completions
 
-    def add_attachments(self, items: list[attachments.Attachment]) -> None:
+    def _submit(self, buffer: Buffer) -> None:
+        state = buffer.complete_state
+        if state and state.current_completion:
+            # Enter accepts the highlighted command or argument before submitting.
+            self._selecting = True
+            try:
+                buffer.apply_completion(state.current_completion)
+            finally:
+                self._selecting = False
+        text = buffer.text.strip()
+        if not text:
+            if not self.running:
+                buffer.validate_and_handle()
+            return
+        question = _is_question(text)
+        if self.running and not question:
+            self.notice = tr("请等待当前轮次结束后再执行命令；Esc 可停止")
+            return
+        queueing = question and (self.running or self.paused or bool(self.pending))
+        if queueing and len(self.pending) >= QUEUE_LIMIT:
+            self.notice = tr(QUEUE_FULL)
+            return
+        # Some terminal emulators insert dragged file paths without bracketed paste.
+        # An entire file selection still counts as an explicit attachment gesture.
+        items = {m: a for m, a in self.attachments.items() if m in text}
+        if not items and (paths := attachments.pasted_paths(buffer.text)):
+            self._start_paste(paths, replace=buffer.text)
+            return
+        if items and not question:
+            self.notice = tr("附件请随问题发送；也可使用 /explore 问题")
+            return
+        if queueing:
+            self.pending.append(QueuedInput(self.collect_input(text), items))
+            buffer.reset(append_to_history=True)
+            return
+        buffer.validate_and_handle()
+
+    @property
+    def _pasting(self) -> bool:
+        return self._paste is not None
+
+    def _start_paste(self, paths: list[Path] | None = None, *, replace: str | None = None) -> None:
+        if self._paste:
+            self._paste.jobs.append((paths, replace))
+            return
+        self._paste = _Paste([(paths, replace)], submit=replace is not None)
+        self.notice = tr("正在读取附件…")
+        self.session.app.create_background_task(self._read_pastes(self._paste))
+
+    async def _read_pastes(self, batch: _Paste) -> None:
+        failure = None
+        try:
+            while batch.jobs and self._paste is batch:
+                paths, original = batch.jobs.pop(0)
+                try:
+                    items, text = await asyncio.to_thread(_read_paste, paths)
+                    # Backspace can discard the whole batch while the worker is reading.
+                    if self._paste is not batch:
+                        return
+                    if items:
+                        self.add_attachments(items, replace=original)
+                    else:
+                        self._insert_text(text)
+                except (ValueError, OSError) as exc:
+                    failure = str(exc)
+        finally:
+            active = self._paste is batch
+            if active:
+                self._paste = None
+                self.session.app.invalidate()
+        if not active:
+            return
+        if failure is not None:
+            self.notice = failure
+        elif batch.submit:
+            self._submit(self.session.default_buffer)
+
+    def _insert_text(self, text: str) -> None:
+        self.notice = ""
+        self.session.default_buffer.insert_text(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+    def add_attachments(
+        self, items: list[attachments.Attachment], *, replace: str | None = None
+    ) -> None:
         # Read/validate the whole batch first, so a bad file cannot leave a half-paste.
         buffer = self.session.default_buffer
         active = {m: a for m, a in self.attachments.items() if m in buffer.text}
         attachments.validate([*active.values(), *items])
+        if buffer.text == replace:
+            buffer.text = ""
         self.attachments = active
         for item in items:
             kind = item.kind
@@ -667,19 +651,6 @@ class Terminal:
             self.attachments[chip] = item
             buffer.insert_text(chip)
         self.notice = items[-1].name + " · " + items[-1].summary + tr(" · 回车发送 · 退格移除")
-
-    def paste_text(self, text: str) -> None:
-        self.notice = ""
-        try:
-            paths = attachments.pasted_paths(text)
-            if paths:
-                self.add_attachments([attachments.Attachment.read(path) for path in paths])
-            else:
-                self.session.default_buffer.insert_text(
-                    text.replace("\r\n", "\n").replace("\r", "\n")
-                )
-        except (ValueError, OSError) as e:
-            self.notice = str(e)
 
     def collect_input(self, text: str) -> str:
         markers = sorted((m for m in self.attachments if m in text), key=text.index)
@@ -867,9 +838,7 @@ class Terminal:
                     self.write(
                         " " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{cli.RESET}"
                     )
-            elif kind == "out":
-                pass  # kept in the node; /canvas can expand the complete output
-            else:
+            elif kind != "out":  # Tool output stays in the node.
                 if kind == "ledger":
                     self.flush_answer()
                     self.write("")
@@ -921,7 +890,7 @@ class Terminal:
         self._tool_section = False
 
     def echo(self, line: str, *, label: str | None = None) -> None:
-        if label is None and line.startswith("/") and line.split()[0] != "/explore":
+        if label is None and not _is_question(line):
             return
         width = max(1, self.columns() - 1)
         rows: list[str] = []
@@ -1086,8 +1055,7 @@ class Terminal:
         return line
 
 
-def loop(s: core.Session) -> str:
-    """The tty loop. Returns "canvas" when the user hands the session to the canvas."""
+def loop(s: core.Session) -> None:
     t = Terminal(s)
     if s.leaf:
         t.replay()
@@ -1105,50 +1073,33 @@ def loop(s: core.Session) -> str:
             else:
                 t.echo(line)
         except (EOFError, KeyboardInterrupt):
-            return "quit"
+            return
         if not line:
             continue
         following = ""
         try:
             if line.startswith("/"):
                 previous = s.log.path
-                head = line.split()[0]
-                if head == "/update" and (
+                cmd = views.parse_slash(line)
+                name = cmd.name
+                if name == "update" and (
                     t.pending or t.attachments or t._pasting or t._draft.strip()
                 ):
                     print(tr("还有排队消息或附件草稿，请处理完后再输入 /update。"))
                     line = ""
                     continue
-                if head == "/continue":
-                    if len(line.split()) != 1:
-                        raise ValueError(tr("用法：/continue（不带参数）"))
+                if name == "continue":
+                    cmd.no_args()
                     t.paused = False
                     if not t.pending:
                         t._continue_explore = False
                         t.notice = tr("没有待发送消息")
                     line = ""
                     continue
-                if (t.pending or t.paused) and (
-                    head
-                    in {
-                        "/tree",
-                        "/go",
-                        "/graft",
-                        "/archive",
-                        "/restore",
-                        "/rewind",
-                        "/resume",
-                        "/canvas",
-                        "/cli",
-                    }
-                    or (head == "/trunk" and len(line.split()) > 1)
-                ):
+                if (t.pending or t.paused) and cmd.spec.requires_empty_queue:
                     raise ValueError(tr("请先处理待发送队列，再切换会话或修改节点"))
-                if head in ("/canvas", "/cli"):
-                    return "canvas"
-                if head == "/retry":
-                    if len(line.split()) != 1:
-                        raise ValueError(tr("用法：/retry（不带参数）"))
+                if name == "retry":
+                    cmd.no_args()
                     node = s.retry_node()
                     assert node.request is not None
                     t.echo(
@@ -1156,29 +1107,25 @@ def loop(s: core.Session) -> str:
                         label=s.name(node.parent_id) + "> ",
                     )
                     following = t.turn("", retry=True)
-                elif head == "/explore":
-                    question = line[len("/explore") :].strip()
+                elif name == "explore":
+                    question = cmd.body
                     if isinstance(line, attachments.Input):
                         question = attachments.Input(question, line.attachments)
                     following = t.turn(question, explore=True)
-                elif head == "/help":
-                    command_ui.view(
-                        "/help", views.cmd_help(s, commands=[*views.COMMANDS, QUEUE_COMMAND])
-                    )
-                elif not command_ui.run(s, line[1:].split()):
-                    return "quit"
-                elif head == "/new":
+                elif not command_ui.run(s, cmd):
+                    return
+                elif name == "new":
                     t = Terminal(s)
                 elif s.log.path != previous:
                     cli.clear_terminal()
                     t = Terminal(s)
                     t.replay()
-                elif head == "/statusline":
+                elif name == "statusline":
                     t._bar_at = 0.0
             else:
                 following = t.turn(line)
         except (EOFError, KeyboardInterrupt):
-            return "quit"
+            return
         except (typer.BadParameter, ValueError) as e:
             print(f"{cli.RED}{e}{cli.RESET}")
         line = following
