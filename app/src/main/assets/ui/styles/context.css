@@ -425,12 +425,13 @@
 }
 .secondary-actions {
   display: flex;
-  justify-content: space-between;
   margin-top: 11px;
   gap: 4px;
 }
 .secondary-actions > button {
   display: flex;
+  flex: 1;
+  justify-content: center;
   align-items: center;
   font-size: 9px;
   padding: 8px 0;

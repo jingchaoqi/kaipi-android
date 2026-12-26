@@ -9,13 +9,12 @@ from typing import Literal, NamedTuple, cast, get_args
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatted_text
 
 from kaipi import context, core, graph, ledger, settings, update
-from kaipi.core import Session, rewind_paths, session_title
-from kaipi.display import columns
+from kaipi.core import Session, session_title
+from kaipi.display import BOLD, DIM, GREEN, RED, RESET, columns, styled
 from kaipi.i18n import tr
 from kaipi.model import Depth, blocks, text_of
 from kaipi.store import Log, list_sessions
 
-GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
 PLACEHOLDER = "「您即将输入的下一句」"
 
 
@@ -60,6 +59,8 @@ def status(s: Session, width: int = 120) -> str:
     window = f"{ledger.fmt(burden)}/{limit // 1000}k" if limit else ledger.fmt(burden)
     if fields["context"] == "percent":
         window = f"{burden / limit:.1%}" if limit else tr("未知")
+    if limit and burden >= 0.7 * limit:
+        window = f"\033[33m{window}{RESET}"
     tokens = sum(item["tokens"] for item in data["saved"].values())
     money = sum(item["cost"] for item in data["saved"].values())
     spent = "  ".join(
@@ -142,8 +143,9 @@ COMMANDS = {
         requires_empty_queue=True,
     ),
     "graft": Command(
-        "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-        "把那个节点嫁接进下一句输入，只搬结论",
+        "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
+        "选择节点，把结论嫁接到下一条消息",
+        "picker",
         target="node",
         requires_empty_queue=True,
     ),
@@ -152,13 +154,6 @@ COMMANDS = {
     ),
     "restore": Command("<节点id>", "撤销归档", target="node", requires_empty_queue=True),
     "trunk": Command("[pin <节点id>]", "显示主干，或把主干钉到某个节点", "query"),
-    "rewind": Command(
-        "[节点id] [both|code|conversation]",
-        "回退：上下键选节点，再选回退方式",
-        "picker",
-        target="node",
-        requires_empty_queue=True,
-    ),
     "status": Command("", "当前状态：模型、会话、上下文、用量与费用", "query"),
     "version": Command("", "显示当前 kaipi 版本", "query"),
     "update": Command("", "检查并安装新版，完成后接回当前会话", "menu"),
@@ -166,6 +161,7 @@ COMMANDS = {
     "provider": Command("", "配置 API 提供商：地址、key、模型 id", "menu"),
     "model": Command("", "换一个模型，下一句开始生效", "menu"),
     "config": Command("", "设置：上下选择、左右修改，立即生效，Esc 返回", "menu"),
+    "compact": Command("", "压缩当前路径的上下文或恢复原文", "menu"),
     "statusline": Command("", "定制底部状态行：上下选择、左右切换选项，Esc 保存返回", "menu"),
     "new": Command("", "结束当前对话、清空显示，进入新对话；旧对话保留", "main"),
     "resume": Command(
@@ -212,7 +208,7 @@ def parse_slash(line: str) -> Slash:
     spec = TUI_COMMANDS.get(name, _UNKNOWN)
     if name == "trunk" and args:
         spec = spec._replace(screen="inline", requires_empty_queue=True)
-    elif spec.screen == "picker" and len(args) > (1 if name == "rewind" else 0):
+    elif spec.screen == "picker" and args:
         spec = spec._replace(screen="inline")
     return Slash(name, args, spec, body)
 
@@ -269,7 +265,7 @@ def tree_rows(
             status = {
                 "archived": tr(" [已归档]"),
                 "tombstone": tr(" [未完成]"),
-                "aborted": tr(" {RED}[已废弃 · 不进上下文]{RESET}", RED=RED, RESET=RESET),
+                "aborted": styled(" {RED}[已废弃 · 不进上下文]{RESET}"),
             }.get(n.status, "")
             tags = (tr(" · 当前") if n.id == s.leaf else "") + (
                 tr(" · 主线") if n.id in trunk_ids else ""
@@ -292,24 +288,15 @@ def cmd_tree(s: Session) -> list[str]:
     out = [line for _, line in tree_rows(s)]
     if s.pending:  # staged but not used yet: no node carries them until the next input
         staged = "  ".join(f"{s.name(e.src_id)}({e.depth})" for e in s.pending)
-        out.append(
-            tr(
-                "{DIM}已登记待嫁接（下一句生效）：{staged}{RESET}",
-                DIM=DIM,
-                staged=staged,
-                RESET=RESET,
-            )
-        )
-    out.append(
-        tr("{DIM}主线 · 当前  ⟵嫁接  |  {v1}{RESET}", DIM=DIM, v1=burden_line(s), RESET=RESET)
-    )
+        out.append(styled("{DIM}已登记待嫁接（下一句生效）：{staged}{RESET}", staged=staged))
+    out.append(styled("{DIM}主线 · 当前  ⟵嫁接  |  {v1}{RESET}", v1=burden_line(s)))
     return out
 
 
 def cmd_raw(s: Session) -> list[str]:
     """Exactly what the next turn would send, assembled by the same `context.build` the agent
     uses (§4), with the input you have not typed yet standing in for itself. It sends
-    nothing: the size is `ledger.estimate_tokens`, not the provider's counter, which is an
+    nothing: the size is estimated locally, not the provider's counter, which is an
     HTTP round trip on two of the four protocols. So a `leaf+summary` graft whose summary
     does not exist yet shows `(no summary available)` here and gets one when you really
     send."""
@@ -317,22 +304,16 @@ def cmd_raw(s: Session) -> list[str]:
     ctx = s.inspect_context(PLACEHOLDER)
     out = [f"{DIM}=== system prompt ==={RESET}", ctx.system]
     out.append(
-        tr(
-            "{DIM}--- ↑ 缓存断点（system prompt 末尾，Anthropic 系协议固定放这一个）---{RESET}",
-            DIM=DIM,
-            RESET=RESET,
-        )
+        styled("{DIM}--- ↑ 缓存断点（system prompt 末尾，Anthropic 系协议固定放这一个）---{RESET}")
     )
-    total = ledger.estimate_tokens(ctx.system)
+    total = ledger.size(ctx.messages, system=ctx.system)
     for i, m in enumerate(ctx.messages):
         out.append(
-            tr(
+            styled(
                 "{DIM}=== 第 {v1}/{v2} 条消息 · {v3} ==={RESET}",
-                DIM=DIM,
                 v1=i + 1,
                 v2=len(ctx.messages),
                 v3=m["role"],
-                RESET=RESET,
             )
         )
         for b in blocks(m["content"]):
@@ -345,26 +326,16 @@ def cmd_raw(s: Session) -> list[str]:
                 body = str(b.get("text", "")) or f"({kind})"
             out.append(f"{DIM}  [{kind}]{RESET}")
             out.append(body)
-            total += ledger.estimate_tokens(body)  # every block, not just the text ones:
-        if i in ctx.cache_points:  # a test log is most of what a real turn weighs
-            out.append(
-                tr(
-                    "{DIM}--- ↑ 缓存断点（第 {v1} 条消息末尾）---{RESET}",
-                    DIM=DIM,
-                    v1=i + 1,
-                    RESET=RESET,
-                )
-            )
+        if i in ctx.cache_points:
+            out.append(styled("{DIM}--- ↑ 缓存断点（第 {v1} 条消息末尾）---{RESET}", v1=i + 1))
     points = len(ctx.cache_points) + 1  # the fixed one on the system prompt is not in the set
     out.append(
-        tr(
+        styled(
             "{DIM}=== {v1} 条消息  约 {v2} token（本地估算，没有发任何请求）"
             "  缓存断点 {points} 处 ==={RESET}",
-            DIM=DIM,
             v1=len(ctx.messages),
             v2=ledger.fmt(total),
             points=points,
-            RESET=RESET,
         )
     )
     stale = [
@@ -374,14 +345,7 @@ def cmd_raw(s: Session) -> list[str]:
     ]
     if stale:
         names = "、".join(s.name(i) for i in stale)
-        out.append(
-            tr(
-                "{RED}{names} 的摘要还没生成，真正发送时才会生成{RESET}",
-                RED=RED,
-                names=names,
-                RESET=RESET,
-            )
-        )
+        out.append(styled("{RED}{names} 的摘要还没生成，真正发送时才会生成{RESET}", names=names))
     return out
 
 
@@ -412,12 +376,7 @@ def cmd_archive(s: Session, ref: str) -> list[str]:
     out = _set_status(s, ref, restore=False)
     return [
         *out,
-        tr(
-            "{DIM}restore with /restore {v1}{RESET}",
-            DIM=DIM,
-            v1=s.name(s.resolve(ref)),
-            RESET=RESET,
-        ),
+        styled("{DIM}restore with /restore {v1}{RESET}", v1=s.name(s.resolve(ref))),
     ]
 
 
@@ -466,33 +425,28 @@ def cmd_trunk(s: Session, ref: str | None) -> list[str]:
     return [*out, color("green", delta) + tr("  (no prefix changes)")]
 
 
-def rewind_preview(s: Session, ref: str) -> str:
-    nid = s.resolve(ref)
-    paths = rewind_paths(s.log.state, nid)
-    return tr(
-        "files a code rewind to {v0} would restore: {v1}",
-        v0=s.name(nid),
-        v1=", ".join(paths) or tr("无"),
-    )
-
-
-def cmd_rewind(s: Session, ref: str, mode: str) -> list[str]:
-    nid, done = s.rewind(ref, mode)
-    out = []
-    if mode in ("both", "code"):
-        out.append(
-            tr(
-                "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo",
-                v0=len(done),
-                v1=s.name(nid),
-            )
-        )
-    if mode in ("both", "conversation"):
-        kind = tr("ui.trunk" if nid == graph.trunk(s.log.state) else "ui.exploration")
-        out.append(
-            tr("at {v0} ({kind}); next input opens a branch here", v0=s.name(nid), kind=kind)
-        )
-    return out
+def compact_menu(s: Session) -> tuple[str, list[tuple[str, str]]]:
+    selected = s.checkpoints()
+    title = tr("上下文压缩")
+    data = s.status_data()
+    limit = f"{data['window']:,}" if data["window"] else tr("未知")
+    stats = [(tr("当前用量"), f"{data['burden']:,} / {limit} tokens")]
+    if not selected.enabled:
+        title += " · " + tr("当前路径已暂停压缩")
+        actions = [("on", tr("重新启用压缩"))]
+    elif record := selected.records.get(selected.active):
+        # Compare with the original turns even if this summary includes an earlier one.
+        path = graph.live_lineage(s.log.state, record.through)
+        saved = sum(ledger.size(n.payload) for n in path) - record.after
+        stats.append((tr("已节省约"), f"{saved:,} tokens"))
+        actions = [
+            ("", tr("再次压缩")),
+            ("undo", tr("撤销上一次压缩")),
+            ("off", tr("恢复全部原文")),
+        ]
+    else:
+        actions = [("", tr("压缩当前上下文"))]
+    return "\n".join([title, "", *columns(stats), ""]), actions
 
 
 def cmd_status(s: Session) -> list[str]:
@@ -503,12 +457,14 @@ def cmd_status(s: Session) -> list[str]:
     r = ledger.report(st, s.pricing)
     price = s.pricing.find(spec)
     node = st.nodes.get(s.leaf or "")
-    used = node.context_tokens if node and node.completed else None
+    used = ledger.burden(st, s.leaf) if node and node.completed else None
     window = f"{price.context:,} tokens" if price and price.context else tr("未知")
     ctx = tr("尚无请求记录") if used is None else f"{used:,} tokens"
     ctx += tr(" / 窗口 {window}", window=window)
     if used is not None and price and price.context:
         ctx += f" · {used / price.context:.1%}"
+    if s.checkpoints().active:
+        ctx += " · " + tr("已压缩")
     models = {n.model for n in st.nodes.values()} | {m for m, _ in st.summaries + st.titles}
     cost_note = (
         tr("部分模型未计价") if any(s.pricing.find(m) is None for m in models) else tr("价格表估算")
@@ -535,12 +491,10 @@ def cmd_status(s: Session) -> list[str]:
         (tr("会话费用"), f"${r.total_cost:.4f} ({cost_note})"),
     ]
     return [
-        tr("\n{bold}kaipi {v1} · 状态{reset}\n", bold=BOLD, v1=version("kaipi"), reset=RESET),
+        styled("\n{BOLD}kaipi {v1} · 状态{RESET}\n", v1=version("kaipi")),
         *(f"  {row}" for row in columns(rows)),
-        tr(
-            "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n",
-            dim=DIM,
-            reset=RESET,
+        styled(
+            "\n  {DIM}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{RESET}\n"
         ),
     ]
 
@@ -549,12 +503,8 @@ def cmd_ledger(s: Session) -> list[str]:
     r = ledger.report(s.log.state, s.pricing)
     u = r.usage
     out = [
-        tr(
-            "{BOLD}session {v1}  started on {v2}{RESET}",
-            BOLD=BOLD,
-            v1=s.log.path.stem,
-            v2=s.log.state.model,
-            RESET=RESET,
+        styled(
+            "{BOLD}session {v1}  started on {v2}{RESET}", v1=s.log.path.stem, v2=s.log.state.model
         ),
         tr(
             "total cost: ${v0:.4f}   tokens: uncached {v1}  cache write {v2}"
@@ -596,34 +546,28 @@ def cmd_ledger(s: Session) -> list[str]:
     }
     total_tok = sum(t for t, _ in saved.values())
     out.append(
-        tr(
+        styled(
             "{GREEN}saved {v1} per trunk turn = ${v2:.4f} not spent so far{RESET}",
-            GREEN=GREEN,
             v1=ledger.fmt(total_tok),
             v2=sum((c for _, c in saved.values())),
-            RESET=RESET,
         )
     )
     for kind, (tok, money) in saved.items():
         if tok:
             out.append(
-                tr(
+                styled(
                     "  {v0:>7}/turn  ${money:<8.4f} {DIM}{v3}{RESET}",
                     v0=ledger.fmt(tok),
                     money=money,
-                    DIM=DIM,
                     v3=labels[kind],
-                    RESET=RESET,
                 )
             )
     dropped = sum(n.dropped_thinking for n in s.log.state.nodes.values())
     if dropped:
         out.append(
-            tr(
+            styled(
                 "{RED}thinking blocks dropped by the API (prefix edits): {dropped}{RESET}",
-                RED=RED,
                 dropped=dropped,
-                RESET=RESET,
             )
         )
     return out
@@ -633,7 +577,11 @@ def session_rows(cwd: Path, current: str = "") -> list[tuple[Path, str]]:
     """(path, one line) per session, newest first."""
     rows = []
     for p in reversed(list_sessions(cwd)):
-        st = Log(p).state
+        try:
+            st = Log.open(p).state
+        except ValueError as err:
+            rows.append((p, f"{short(p.stem)}  {err}"))
+            continue
         when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%m-%d %H:%M")
         mark = tr(" (当前)") if p.name == current else ""
         rows.append(
@@ -660,19 +608,15 @@ def cmd_new(s: Session) -> list[str]:
 def cmd_resume(s: Session, ref: str) -> list[str]:
     """Pick up an earlier conversation in this directory."""
     if not s.resume(ref):
-        return [tr("{DIM}已经在这个对话里{RESET}", DIM=DIM, RESET=RESET)]
+        return [styled("{DIM}已经在这个对话里{RESET}")]
     st = s.log.state
     return [
-        tr(
-            "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{v7}",
-            GREEN=GREEN,
+        styled(
+            "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{RESET}",
             v1=short(st.session_id),
             v2=session_title(st),
-            RESET=RESET,
-            DIM=DIM,
             v5=len(st.nodes),
             v6=s.name(s.leaf),
-            v7=RESET,
         )
     ]
 
@@ -680,7 +624,7 @@ def cmd_resume(s: Session, ref: str) -> list[str]:
 def cmd_rename(s: Session, name: str) -> list[str]:
     name = name.strip()
     s.rename(name)
-    return [tr("{GREEN}这个对话现在叫「{name}」{RESET}", GREEN=GREEN, name=name, RESET=RESET)]
+    return [styled("{GREEN}这个对话现在叫「{name}」{RESET}", name=name)]
 
 
 def cmd_help(s: Session, *, tui: bool = False) -> list[str]:
@@ -691,7 +635,7 @@ def cmd_help(s: Session, *, tui: bool = False) -> list[str]:
     out = [f"  {row}" for row in columns(rows)]
     return [
         *out,
-        tr("  {DIM}Esc 停止当前回合 · 运行中敲的话会排队 · ↑↓ 翻历史{RESET}", DIM=DIM, RESET=RESET),
+        styled("  {DIM}Esc 停止当前回合 · 运行中敲的话会排队 · ↑↓ 翻历史{RESET}"),
     ]
 
 
@@ -764,8 +708,6 @@ def verb(s: Session, cmd: Slash, *, tui: bool = False) -> list[str] | None:
             return cmd_resume(s, args[0])
         case "rename":
             return cmd_rename(s, " ".join(args))
-        case "rewind" if len(args) > 1:
-            return cmd_rewind(s, args[0], args[1])
     return None
 
 
@@ -780,16 +722,19 @@ def event(s: Session, ev: core.Event) -> tuple[str, str] | None:
             v0=s.name(n.id),
             cost=s.pricing.price(n.model).cost(n.usage),
         )
+    if ev.kind == "compacted":
+        return "ledger", tr("历史已压缩，可在 /compact 中撤销")
+    if ev.kind == "compact_failed":
+        return "ledger", tr("自动压缩未生效 · {reason}", reason=ev.text)
+    if ev.kind == "shortened":
+        return "ledger", tr("本次请求已缩短工具输出，节点保留原始记录")
     if ev.kind == "summary_failed":
         return "ledger", tr(
             "[{v0} 摘要没生成：{why}] 改按 leaf 嫁接", v0=s.name(ev.node_id), why=ev.text
         )
     if ev.kind == "unpriced":
-        return "ledger", tr(
-            "{RED}warning: {model} not in pricing.toml; costs will read 0{RESET}",
-            RED=RED,
-            model=ev.text,
-            RESET=RESET,
+        return "ledger", styled(
+            "{RED}warning: {model} not in pricing.toml; costs will read 0{RESET}", model=ev.text
         )
     if ev.kind == "start":
         return None

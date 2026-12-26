@@ -1,11 +1,12 @@
-"""One provider interface, two implementations (§3)."""
+"""One provider interface, four wire protocols (§3)."""
 
 from __future__ import annotations
 
 import os
 import re
-import tempfile
 import tomllib
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, Field
 
+from kaipi.files import atomic_write
 from kaipi.i18n import tr
 from kaipi.model import Message, Usage
 
@@ -27,13 +29,18 @@ BASH_PARAMETERS: dict[str, Any] = {
 }
 
 
+def use_proxy(base_url: str) -> bool:
+    return urlparse(base_url).hostname not in ("localhost", "127.0.0.1", "::1")
+
+
 def http(base_url: str, headers: dict[str, str]) -> httpx.Client:
     """The one place an HTTP client is built. A proxy in the environment is honoured for
     real endpoints and never for loopback: a local mock, or an ollama on 127.0.0.1, is not
     something to route through the user's proxy - and doing so is exactly how `--mock` and
     `ollama` break on a machine that has one."""
-    local = urlparse(base_url).hostname in ("localhost", "127.0.0.1", "::1")
-    return httpx.Client(base_url=base_url, headers=headers, timeout=600, trust_env=not local)
+    return httpx.Client(
+        base_url=base_url, headers=headers, timeout=600, trust_env=use_proxy(base_url)
+    )
 
 
 class RateLimited(Exception):
@@ -50,6 +57,20 @@ def _retry_after(headers: Any) -> float | None:
         return float(headers.get("retry-after") or 0) or None
     except (TypeError, ValueError):
         return None
+
+
+def check_status(response: httpx.Response) -> None:
+    if response.status_code == 429:
+        detail = response.text[:200] if response.is_stream_consumed else "HTTP 429"
+        raise RateLimited(detail, _retry_after(response.headers))
+    response.raise_for_status()
+
+
+def post_json(client: httpx.Client, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    response = client.post(path, json=body)
+    check_status(response)
+    data: dict[str, Any] = response.json()
+    return data
 
 
 class Reply(BaseModel):
@@ -201,23 +222,13 @@ def use_model(provider: str, model: str) -> Path:
 
 def _write(data: dict[str, Any]) -> Path:
     p = auth_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
     body = [f'model = "{data.get("model", "")}"', f'provider = "{data.get("provider", "")}"', ""]
     for who, cfg in data.get("providers", {}).items():
         body += [f"[providers.{who}]"]
         for k, v in cfg.items():
             body += [f"{k} = {list(v)!r}" if isinstance(v, list) else f'{k} = "{v}"']
         body += [""]
-    # It holds credentials: 600 before a byte is written, not after - write-then-chmod
-    # leaves the key world-readable for a moment under the usual 022 umask.
-    fd, temporary = tempfile.mkstemp(dir=p.parent)  # mode 600 from creation
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("\n".join(body))
-        os.replace(temporary, p)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    atomic_write(p, "\n".join(body))
     return p
 
 
@@ -234,15 +245,36 @@ def agent_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in KEY_ENVS}
 
 
-def redact(text: str) -> str:
-    """Every key kaipi knows - saved by `/provider` or exported - replaced before a command's
-    output reaches the session log or the model. There is no sandbox, so a command can still
-    read auth.toml; this is what stops it handing the key back."""
+REDACTED = "[kaipi: API key redacted]"
+
+
+def redaction_keys() -> list[str]:
+    """Snapshot saved, exported and active keys, replacing longer keys first."""
     keys = {cfg.get("api_key", "") for cfg in auth().get("providers", {}).values()}
     keys |= {os.environ.get(n, "") for n in KEY_ENVS} | KEYS_IN_USE
-    for k in sorted((k for k in keys if len(k) >= 12), key=len, reverse=True):
-        text = text.replace(k, "[kaipi: API key redacted]")
+    return sorted((k for k in keys if len(k) >= 12), key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    for key in redaction_keys():
+        text = text.replace(key, REDACTED)
     return text
+
+
+def redact_chunks(chunks: Iterable[str], keys: list[str]) -> Iterator[str]:
+    """Apply the same ordered replacements as redact(), even across read boundaries."""
+    pending = dict.fromkeys(keys, "")
+    for chunk in chain(chunks, (None,)):  # flush all pending suffixes at EOF
+        text = chunk or ""
+        for key, prefix in pending.items():
+            parts = (prefix + text).split(key)
+            if chunk is not None:
+                # Only the unmatched suffix after the last complete match can span reads.
+                tail = parts[-1]
+                cut = max(0, len(tail) - len(key) + 1)
+                parts[-1], pending[key] = tail[:cut], tail[cut:]
+            text = REDACTED.join(parts)
+        yield text
 
 
 def active_model() -> str:

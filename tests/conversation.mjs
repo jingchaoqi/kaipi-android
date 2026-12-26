@@ -113,10 +113,11 @@ try {
   await page.click('.tree-node.current');
   // Playwright can scroll overflow:hidden ancestors automatically. A finger cannot.
   // Scroll only the inspector, and verify that the actions are really reachable.
+  assert.equal(await page.locator('#inspector .secondary-actions button').count(), 2);
   const reachable = await page.evaluate(() => {
     const inspector = document.getElementById('inspector');
     inspector.scrollTop = inspector.scrollHeight;
-    return ['detail', 'archive', 'rewind'].every((action) => {
+    return ['detail', 'archive'].every((action) => {
       const button = inspector.querySelector('[data-node-action="' + action + '"]');
       const rect = button.getBoundingClientRect();
       const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -190,7 +191,9 @@ try {
   assert.ok(await page.evaluate(() => document.activeElement !== document.getElementById('draft')));
   await page.click('#send');
   await page.waitForSelector('#live-turn .sent-image img');
+  await page.waitForFunction(() => document.querySelector('#live-turn .markdown')?.innerText.includes('可以。先把问题'));
   await page.waitForFunction(() => !document.querySelector('#live-turn'));
+  assert.equal(await page.locator('.turn').last().locator('.markdown').count(), 1);
   const checkImage = async () => {
     await page.waitForSelector('.sent-image img');
     const question = page.locator('.turn-question').last();
@@ -284,6 +287,35 @@ try {
     [false, true]
   );
   assert.equal(await page.locator('#live-turn .tool pre').last().textContent(), '无输出');
+  // Preview deltas across frames, then reconcile the authoritative blocks once.
+  await page.evaluate(() => {
+    sendEvent('phase', '压缩历史');
+    sendEvent('compacted', 'S1');
+  });
+  await page.waitForFunction(() => document.querySelector('.live-phase').textContent.includes('压缩历史'));
+  assert.match(await page.textContent('#toast'), /已压缩历史上下文/);
+  await page.evaluate(() => sendEvent('text_delta', '第一'));
+  await page.waitForFunction(() => document.querySelector('.live-content').textContent.includes('第一'));
+  await page.evaluate(() => sendEvent('text_delta', '段**回答**'));
+  await page.waitForSelector('.live-content strong');
+  assert.equal(await page.innerText('.live-content strong'), '回答');
+  await page.evaluate(() => {
+    sendEvent('text', '第一段**回答**');
+    sendEvent('cmd', 'last command');
+    sendEvent('out', 'last output');
+    sendEvent('text_delta', '待校正');
+  });
+  await page.waitForFunction(() => document.querySelector('.live-content').textContent.includes('待校正'));
+  await page.evaluate(() => {
+    sendEvent('text', '校正后');
+    sendEvent('text', '另一个文本块');
+  });
+  await page.waitForFunction(() => document.querySelector('.live-content').textContent.includes('校正后'));
+  assert.deepEqual((await page.locator('.live-content .markdown').allInnerTexts()).slice(1),
+    ['第一段回答', '校正后', '另一个文本块']);
+  assert.deepEqual(await page.locator('.live-content .tool').evaluateAll((items) => items.map((el) => el.open)),
+    [false, true, false]);
+  assert.ok(await page.evaluate(() => window.originalRow === document.querySelector('.turn')));
   assert.deepEqual(errors, []);
   console.log(
     'PASS: drafts and attachments, response ordering, panel and dialog lifecycle, keyboard layout, incremental rendering.'

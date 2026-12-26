@@ -12,6 +12,7 @@ try {
  await mobile.goto(url);await mobile.waitForSelector('.turn');await mobile.waitForTimeout(250);
  await mobile.screenshot({path:'dist/screenshots/mobile-chat.png'});
  await mobile.click('#tree-toggle');await mobile.waitForTimeout(400);await mobile.locator('.tree-node').filter({hasText:'N3'}).click();await mobile.waitForTimeout(250);
+ await mobile.click('#zoom-out');
  await mobile.screenshot({path:'dist/screenshots/mobile-tree.png'});
  await mobile.click('#tree-close');await mobile.click('#sidebar-toggle');await mobile.click('#appearance-button');
  await mobile.click('[data-mode="dark"]');await mobile.click('[data-color="indigo"]');await mobile.waitForTimeout(300);

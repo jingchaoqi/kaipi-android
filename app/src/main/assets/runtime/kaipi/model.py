@@ -22,6 +22,23 @@ def blocks(content: Any) -> list[dict[str, Any]]:
     return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
 
 
+def valid_message(message: Message) -> bool:
+    """Check the common replay fields without restricting provider-specific blocks."""
+    content = message.get("content")
+    if message.get("role") not in ("user", "assistant"):
+        return False
+    if isinstance(content, str):
+        return True
+    return isinstance(content, list) and all(
+        isinstance(b, dict)
+        and isinstance(b.get("type"), str)
+        and b["type"]
+        and (b["type"] != "text" or isinstance(b.get("text"), str))
+        and (b["type"] != "tool_use" or isinstance(b.get("input"), dict))
+        for b in content
+    )
+
+
 def texts(content: Any) -> list[str]:
     return [b["text"] for b in blocks(content) if b.get("type") == "text"]
 
@@ -94,9 +111,11 @@ class Node(BaseModel):
     payload: list[Message] = Field(default_factory=list)
     grafts: list[GraftBlock] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)  # summed over every request of the turn
+    checkpoint: int | None = 0  # 0 for original history, None for shortened tool results
     context_tokens: int = 0  # context size measured by the API on the turn's last request
-    tree: str | None = None  # git tree of the working tree when the turn ended (rewind target)
-    paths: list[str] = Field(default_factory=list)  # files this turn changed on disk
+    # Read-only metadata from older session logs.
+    tree: str | None = None
+    paths: list[str] = Field(default_factory=list)
     dropped_thinking: int = 0  # thinking blocks the API dropped (prefix-binding mismatch)
     guard_dirty: bool = False  # an exploration turn that changed the working tree (§6)
     summary: str | None = None  # last generated text, kept for existing clients
@@ -136,6 +155,7 @@ class NodeCompleted(_Ev):
     grafts: list[GraftBlock] = Field(default_factory=list)
     usage: Usage
     context_tokens: int = 0
+    checkpoint: int | None = 0
     dropped_thinking: int = 0
     tree: str | None = None
     paths: list[str] = Field(default_factory=list)
@@ -151,7 +171,7 @@ class NodeAborted(_Ev):
     payload: list[Message]  # kept for display only: never assembled into a request
     usage: Usage
     grafts: list[GraftBlock] = Field(default_factory=list)
-    tree: str | None = None  # it may have written files before it was stopped
+    tree: str | None = None
     paths: list[str] = Field(default_factory=list)
     guard_dirty: bool = False
 
@@ -202,6 +222,26 @@ class SummaryGenerated(_Ev):
     usage: Usage = Field(default_factory=Usage)
 
 
+class Compacted(_Ev):
+    """An alternative prefix for this branch. Empty summaries account for failed calls."""
+
+    type: Literal["compacted"] = "compacted"
+    node_id: str  # visible from here down
+    through: str  # last whole node replaced, possibly earlier than node_id
+    summary: str
+    model: str
+    usage: Usage
+    before: int
+    after: int
+
+
+class CompactionChanged(_Ev):
+    type: Literal["compaction_changed"] = "compaction_changed"
+    node_id: str
+    action: Literal["undo", "off", "on"]
+    target: int = 0  # summary number for undo
+
+
 Event = Annotated[
     SessionStarted
     | NodeCreated
@@ -214,6 +254,8 @@ Event = Annotated[
     | TrunkPinned
     | SessionRenamed
     | SessionTitleGenerated
-    | SummaryGenerated,
+    | SummaryGenerated
+    | Compacted
+    | CompactionChanged,
     Field(discriminator="type"),
 ]

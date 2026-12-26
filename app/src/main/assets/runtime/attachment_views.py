@@ -23,6 +23,19 @@ def visible_reply(text: str) -> str:
     return re.sub(r'\n{3,}', '\n\n', clean).strip() if clean != text else text
 
 
+def visible_delta(text: str) -> tuple[str, str]:
+    """Hold a possible conversion note until its closing tag or the final text event."""
+    start = '<kaipi:attachment'
+    end = '</kaipi:attachment>'
+    pending = text.rfind(start)
+    if pending < 0 or end in text[pending:]:
+        pending = text.rfind('<')
+        if pending < 0 or not start.startswith(text[pending:]):
+            pending = len(text)
+    # Preserve spaces and newlines between streamed chunks.
+    return _NOTE.sub('', text[:pending]), text[pending:]
+
+
 def _entries(node):
     # Requests also survive aborted turns. Older logs may have just the payload.
     messages = [node.request.input] if node.request else node.payload

@@ -1,4 +1,4 @@
-"""CLI (§8): sub-commands and the same verbs as slash commands inside the interactive loop."""
+"""CLI (§7): sub-commands and the same verbs as slash commands inside the interactive loop."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import typer
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 
 from kaipi import agent, core, history, i18n, ledger, settings, update, views
+from kaipi.display import BOLD, DIM, RED, RESET, styled
 from kaipi.i18n import tr
 from kaipi.store import list_sessions
 
@@ -63,7 +64,6 @@ class LocalizedGroup(TyperGroup):
 app = typer.Typer(
     cls=LocalizedGroup, add_completion=False, no_args_is_help=False, invoke_without_command=True
 )
-GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
 
 
 def clear_terminal() -> None:
@@ -86,11 +86,9 @@ def refuse_if_open(cwd: Path) -> None:
     holder = core.lock_holder(cwd)
     if holder is not None:
         typer.echo(
-            tr(
+            styled(
                 "{RED}此目录已有会话正在运行（进程 {pid}），请先退出该会话。{RESET}",
-                RED=RED,
                 pid=holder["pid"],
-                RESET=RESET,
             )
         )
         raise typer.Exit(1)
@@ -112,6 +110,14 @@ def _use_tui() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("KAIPI_PLAIN")
 
 
+def _numbered_choice(title: str, rows: list[tuple[str, str]]) -> str | None:
+    typer.echo(f"{BOLD}{title}{RESET}")
+    for i, (_, line) in enumerate(rows, 1):
+        typer.echo(f"  {i:>2}. {line}")
+    pick = typer.prompt(tr("序号（回车取消）"), default=0, type=int, show_default=False)
+    return rows[pick - 1][0] if 1 <= pick <= len(rows) else None
+
+
 def pick_session(s: core.Session) -> str | None:
     """Use the keyboard menu on a tty, with a numbered fallback for plain input."""
     if _use_tui():
@@ -119,11 +125,7 @@ def pick_session(s: core.Session) -> str | None:
 
         return picker(s)
     rows = views.session_rows(s.cwd, s.log.path.name)
-    typer.echo(tr("{BOLD}这个目录里的对话{RESET}", BOLD=BOLD, RESET=RESET))
-    for i, (_, line) in enumerate(rows, 1):
-        typer.echo(f"  {i:>2}. {line}")
-    pick = typer.prompt(tr("序号（回车取消）"), default=0, type=int, show_default=False)
-    return rows[pick - 1][0].stem if 1 <= pick <= len(rows) else None
+    return _numbered_choice(tr("这个目录里的对话"), [(p.stem, line) for p, line in rows])
 
 
 OUT_LINES = 4  # of a command's output, in the terminal
@@ -146,9 +148,7 @@ def print_hook(kind: str, t: str, *, emit: Callable[[str], None] = typer.echo) -
     elif kind == "out":
         emit(preview(t))
     elif kind == "guard":
-        emit(tr("{RED}exploration branch dirtied the working tree{RESET}", RED=RED, RESET=RESET))
-    elif kind == "stop":
-        emit(f"{RED}stopped: {t}{RESET}")
+        emit(styled("{RED}探索期间检测到工作区变化，请检查 git status。{RESET}"))
     elif kind == "wait":
         emit(f"{DIM}⏳ {t}{RESET}")
     elif kind == "ledger":
@@ -164,7 +164,20 @@ def run_input(
     stop: threading.Event | None = None,
     retry: bool = False,
 ) -> tuple[str, bool]:
+    streaming = False
+
     def emit(ev: core.Event) -> None:
+        nonlocal streaming
+        if hook is print_hook:
+            if ev.kind == "text_delta":
+                typer.echo(ev.text, nl=False)
+                streaming = True
+                return
+            if streaming:
+                if ev.kind == "text":
+                    return
+                typer.echo()
+                streaming = False
         rendered = views.event(s, ev)
         if rendered:
             hook(*rendered)
@@ -220,78 +233,31 @@ class EscWatcher:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
 
 
-def retry_hint(s: core.Session, *, emit: Callable[[str], None] = typer.echo) -> None:
+def after_abort(
+    s: core.Session,
+    err: agent.Failed | agent.Interrupted,
+    *,
+    emit: Callable[[str], None] = typer.echo,
+) -> None:
+    parent = s.name(s.leaf)
+    if isinstance(err, agent.Failed):
+        emit(styled("{RED}这一轮没能完成：{err}{RESET}", err=tr(str(err))))
+        emit(
+            styled("{DIM}已花掉的 token 记在账上；下一句从 {v1} 重新长出兄弟节点{RESET}", v1=parent)
+        )
+    else:
+        emit(styled("{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}"))
+        emit(styled("{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}", v1=parent))
     if s.can_retry:
         emit(tr("输入 /retry 可重新运行上一轮。"))
-
-
-def after_failure(
-    s: core.Session, err: agent.Failed, *, emit: Callable[[str], None] = typer.echo
-) -> None:
-    """A provider that refused ends the turn like a stop does: the node is aborted, the
-    tokens it burned are billed, and the cursor is back on the parent to try again."""
-    emit(tr("{RED}这一轮没能完成：{err}{RESET}", RED=RED, err=err, RESET=RESET))
-    emit(
-        tr(
-            "{DIM}已花掉的 token 记在账上；下一句从 {v1} 重新长出兄弟节点{RESET}",
-            DIM=DIM,
-            v1=s.name(s.leaf),
-            RESET=RESET,
-        )
-    )
-
-    retry_hint(s, emit=emit)
-
-
-def after_interrupt(
-    s: core.Session, stopped: agent.Interrupted, *, emit: Callable[[str], None] = typer.echo
-) -> None:
-    """What the terminal says and asks once a turn has been stopped. Asked after the turn,
-    on the main thread, so it never collides with a prompt that is still up."""
-    emit(
-        tr(
-            "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}",
-            RED=RED,
-            RESET=RESET,
-        )
-    )
-    if s.log.state.nodes[stopped.node_id].guard_dirty and typer.confirm(
-        tr("被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?"), default=False
-    ):
-        s.reset()
-    emit(
-        tr(
-            "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}",
-            DIM=DIM,
-            v1=s.name(s.leaf),
-            RESET=RESET,
-        )
-    )
-
-    retry_hint(s, emit=emit)
-
-
-def after_turn(s: core.Session, nid: str, dirty: bool) -> None:
-    if dirty:
-        if typer.confirm(
-            tr("revert working tree (git checkout -- . && git clean -fd)?"), default=False
-        ):
-            s.reset()
-        elif typer.confirm(tr("pin trunk to {v0} instead?", v0=s.name(nid)), default=False):
-            say(views.cmd_trunk(s, nid))
 
 
 def cli_turn(s: core.Session, text: str, *, explore: bool = False, retry: bool = False) -> None:
     try:
         with EscWatcher() as stop:
-            nid, dirty = run_input(s, text, explore=explore, stop=stop, retry=retry)
-    except agent.Interrupted as stopped:
-        after_interrupt(s, stopped)
-        return
-    except agent.Failed as err:
-        after_failure(s, err)
-        return
-    after_turn(s, nid, dirty)
+            run_input(s, text, explore=explore, stop=stop, retry=retry)
+    except (agent.Interrupted, agent.Failed) as err:
+        after_abort(s, err)
 
 
 def interactive(s: core.Session) -> None:
@@ -359,16 +325,16 @@ def run_session(s: core.Session) -> None:
             s.save()
         finally:
             core.release_lock(s.cwd)
-        if not s.log.state.nodes and upgrade is None:
+        if s.log.empty and upgrade is None:
             s.log.path.unlink(missing_ok=True)
         if upgrade is None:
             clear_terminal()
-            typer.echo(tr("\n  {DIM}已关闭会话{RESET}\n", DIM=DIM, RESET=RESET))
+            typer.echo(styled("\n  {DIM}已关闭会话{RESET}\n"))
             st = s.log.state
             if st.nodes:
                 title = " ".join(core.session_title(st).split())
                 directory = views._home(s.cwd, limit=len(str(s.cwd)))
-                typer.echo(tr("  {DIM}会话详情：{RESET}", DIM=DIM, RESET=RESET))
+                typer.echo(styled("  {DIM}会话详情：{RESET}"))
                 typer.echo(
                     tr(
                         "  {title} | {directory} | {v2} 个节点 | ${v3:.4f}\n",
@@ -379,36 +345,53 @@ def run_session(s: core.Session) -> None:
                     )
                 )
                 typer.echo(
-                    tr(
-                        "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n",
-                        DIM=DIM,
-                        RESET=RESET,
-                        GREEN=GREEN,
+                    styled(
+                        "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n",
                         v3=s.log.path.stem,
-                        v4=RESET,
                     )
                 )
             else:
-                typer.echo(
-                    tr("  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n", DIM=DIM, RESET=RESET)
-                )
+                typer.echo(styled("  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n"))
     if upgrade:
         update.install(upgrade, resume=s.log.path.stem)
 
 
 def _pick_node(s: core.Session, name: str, emit: Callable[[list[str]], None]) -> str | None:
-    if name == "rewind" and not s.log.state.nodes:
-        typer.echo(tr("还没有可回退的节点"))
-        return None
     if _use_tui():
-        from kaipi.tui import pick_node, pick_rewind
+        from kaipi.tui import pick_node
 
-        return pick_rewind(s) if name == "rewind" else pick_node(s)
+        return pick_node(s, graft=name == "graft")
     emit(views.cmd_tree(s))
     if name == "tree" or not s.log.state.nodes:
         return None
     ref: str = typer.prompt(tr("目标节点（回车取消）"), default="", show_default=False)
     return ref
+
+
+def _compact(s: core.Session) -> str | None:
+    if not s.leaf:
+        return tr("没有可压缩的新轮次")
+    title, rows = views.compact_menu(s)
+    if not _use_tui():
+        action = _numbered_choice(title, rows)
+        if action is None:
+            return None
+    else:
+        from kaipi import menus
+
+        hint = tr("↑↓ 选择 · Enter 确认 · Esc 返回")
+        action = menus.select(title, rows, rows[0][0], "\n" + hint)
+    if action == "":
+        typer.echo(tr("正在压缩历史，按 Esc 停止…"))
+        with EscWatcher() as stop:
+            s.compact(stop=stop)
+        return tr("历史已压缩，可在 /compact 中撤销")
+    s.compact(action)
+    return {
+        "undo": tr("已撤销上一次压缩"),
+        "off": tr("已恢复全部原文，当前路径暂停自动压缩"),
+        "on": tr("已重新启用当前路径的压缩"),
+    }[action]
 
 
 def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None] = say) -> bool:
@@ -440,6 +423,10 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             plan = update.prepare(typer.echo)
             if plan:
                 raise update.Ready(plan)
+        case "compact":
+            cmd.no_args()
+            if result := _compact(s):
+                emit([result])
         case "retry":
             cmd.no_args()
             cli_turn(s, "", retry=True)
@@ -449,26 +436,20 @@ def slash(s: core.Session, cmd: views.Slash, *, emit: Callable[[list[str]], None
             picked = pick_session(s)
             if picked:
                 emit(views.cmd_resume(s, picked))
-        case "tree" | "go" if picker:
+        case "tree" | "go" | "graft" if picker:
             ref = _pick_node(s, name, emit)
             if ref:
-                emit(views.cmd_go(s, ref))
-        case "rewind" if picker:
-            ref = args[0] if args else _pick_node(s, name, emit)
-            if not ref:
-                return True
-            typer.echo(views.rewind_preview(s, ref))
-            from kaipi.configuration import prompt
-
-            mode = prompt(tr("rewind [both|code|conversation|cancel]"), default="both")
-            if mode != "cancel":
-                emit(views.cmd_rewind(s, ref, mode))
+                emit(
+                    views.cmd_graft(s, ref, "leaf+summary", [])
+                    if name == "graft"
+                    else views.cmd_go(s, ref)
+                )
         case _:
             out = views.verb(s, cmd)
             emit(
                 out
                 if out is not None
-                else [tr("{RED}unknown command /{name}{RESET}", RED=RED, name=name, RESET=RESET)]
+                else [styled("{RED}unknown command /{name}{RESET}", name=name)]
             )
     return True
 
@@ -502,47 +483,25 @@ def onboard() -> None:
             except (EOFError, KeyboardInterrupt, typer.Abort):
                 raise typer.Exit() from None
     if not has_key:
-        typer.echo(
-            tr(
-                "{DIM}第 1 步 / 共 2 步：选一个 API 提供商，填上地址和 key。{RESET}\n",
-                DIM=DIM,
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}第 1 步 / 共 2 步：选一个 API 提供商，填上地址和 key。{RESET}\n"))
         if not cmd_provider():
             raise typer.Exit()
         configured = True
         typer.echo("")
     if not (os.environ.get("KAIPI_MODEL") or active_model()):
         if configured_models():
-            typer.echo(
-                tr("{DIM}第 2 步 / 共 2 步：挑一个模型启用。{RESET}\n", DIM=DIM, RESET=RESET)
-            )
+            typer.echo(styled("{DIM}第 2 步 / 共 2 步：挑一个模型启用。{RESET}\n"))
             if not cmd_model():
                 raise typer.Exit()
             configured = True
         else:
-            typer.echo(
-                tr(
-                    "{RED}还没有可用的模型：再跑一次 /provider，把 model id 填上{RESET}",
-                    RED=RED,
-                    RESET=RESET,
-                )
-            )
+            typer.echo(styled("{RED}还没有可用的模型：再跑一次 /provider，把 model id 填上{RESET}"))
             raise typer.Exit(1)
         typer.echo(
-            tr(
-                "\n{GREEN}配置完成！直接描述你要做的事，它会自己查看代码、执行命令。{RESET}",
-                GREEN=GREEN,
-                RESET=RESET,
-            )
+            styled("\n{GREEN}配置完成！直接描述你要做的事，它会自己查看代码、执行命令。{RESET}")
         )
         typer.echo(
-            tr(
-                "{DIM}随时 /tree 看分支，Esc 停掉跑歪的一轮，/ledger 看省了多少。{RESET}\n",
-                DIM=DIM,
-                RESET=RESET,
-            )
+            styled("{DIM}随时 /tree 看分支，Esc 停掉跑歪的一轮，/ledger 看省了多少。{RESET}\n")
         )
 
     if configured:
@@ -555,13 +514,7 @@ def _session(*, mutate: bool = True) -> core.Session:
         refuse_if_open(Path.cwd())
     elif not list_sessions(Path.cwd()):
         # a read-only command must not conjure an empty session into `kaipi sessions`
-        typer.echo(
-            tr(
-                "{DIM}no session in this directory yet; run `kaipi` to start one{RESET}",
-                DIM=DIM,
-                RESET=RESET,
-            )
-        )
+        typer.echo(styled("{DIM}no session in this directory yet; run `kaipi` to start one{RESET}"))
         raise typer.Exit(0)
     return core.Session(Path.cwd())
 
@@ -642,15 +595,6 @@ def archive(node_id: str) -> None:
 @app.command(cls=LocalizedCommand)
 def restore(node_id: str) -> None:
     say(views.cmd_restore(_session(), node_id))
-
-
-@app.command(cls=LocalizedCommand)
-def rewind(
-    node_id: str,
-    mode: Annotated[str, typer.Option(help="both | code | conversation")] = "both",
-) -> None:
-    """rewind code and/or conversation to a node; only agent-touched files are restored."""
-    say(views.cmd_rewind(_session(), node_id, mode))
 
 
 trunk_app = typer.Typer(cls=LocalizedGroup, invoke_without_command=True)

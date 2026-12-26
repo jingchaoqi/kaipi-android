@@ -28,13 +28,19 @@ class Endpoint(BaseHTTPRequestHandler):
         requests.append(body)
         if body['messages'][-1]['role'] != 'tool':
             message = {'role':'assistant', 'content':None, 'tool_calls':[{'id':'shell','type':'function','function':{'name':'bash','arguments':json.dumps({'command':"printf 'GUI_CORE_OK\\202'; printf '\\377' >&2"})}}]}
-            finish = 'tool_calls'
+            data = json.dumps({'choices':[{'message':message,'finish_reason':'tool_calls'}],
+                               'usage':{'prompt_tokens':30,'completion_tokens':5}}).encode()
+            mime = 'application/json'
         else:
-            message = {'role':'assistant','content':'ANDROID_GUI_OK'}
-            finish = 'stop'
-        data = json.dumps({'choices':[{'message':message,'finish_reason':finish}], 'usage':{'prompt_tokens':30,'completion_tokens':5}}).encode()
+            packets = [
+                {'choices':[{'delta':{'content':'ANDROID_'}}]},
+                {'choices':[{'delta':{'content':'GUI_OK'},'finish_reason':'stop'}]},
+                {'choices':[], 'usage':{'prompt_tokens':30,'completion_tokens':5}},
+            ]
+            data = (''.join(f'data: {json.dumps(p)}\n\n' for p in packets) + 'data: [DONE]\n\n').encode()
+            mime = 'text/event-stream'
         self.send_response(200)
-        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
         self.end_headers(); self.wfile.write(data)
 
@@ -44,15 +50,15 @@ context.load_cert_chain(Path(__file__).with_name('tls-cert.pem'),Path(__file__).
 server.socket = context.wrap_socket(server.socket,server_side=True)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
-    with tempfile.TemporaryDirectory() as temporary:
+    # Loopback clients ignore environment CAs. Cover both construction and async requests.
+    with tempfile.TemporaryDirectory() as temporary, patch('certifi.where', return_value=str(Path(__file__).with_name('tls-cert.pem'))):
         cwd = Path(temporary)
         os.environ['XDG_CONFIG_HOME'] = str(cwd / 'config')
         subprocess.run(['git','init','--template=','-q',str(cwd)],check=True)
         old_cwd = Path.cwd(); os.chdir(cwd)
         os.environ['KAIPI_ANDROID_GUI_TEST_KEY'] = 'local-test'
         cfg = providers.ProviderConfig(api='openai-chat',base_url=f'https://127.0.0.1:{server.server_port}/v1',api_key_env='KAIPI_ANDROID_GUI_TEST_KEY')
-        with patch('certifi.where',return_value=str(Path(__file__).with_name('tls-cert.pem'))):
-            model = providers.build('android-test/model',{'android-test':cfg})
+        model = providers.build('android-test/model',{'android-test':cfg})
         events = []
         app = Application(cwd,events.append)
         app.session.rename('GUI smoke')
@@ -74,6 +80,9 @@ try:
         snapshot = app.snapshot()
         assert not snapshot['busy'] and snapshot['leaf'], [event for event in events if event.get('data', {}).get('kind') == 'error']
         assert snapshot['history'][-1]['content'][-1]['text'] == 'ANDROID_GUI_OK'
+        assert all(request['stream'] for request in requests)
+        assert [e['data']['text'] for e in events if e['data'].get('kind') == 'text_delta'] == ['ANDROID_', 'GUI_OK']
+        assert app.dispatch('node', {'id':snapshot['leaf']})['content'] == snapshot['history'][-1]['content']
         assert any(item['kind']=='out' and 'GUI_CORE_OK\ufffd\n\ufffd' in item['text'] for item in snapshot['history'][-1]['content'])
         assert snapshot['history'][-1]['files'][0]['kind'] == 'image'
         assert png not in json.dumps(snapshot)
@@ -88,7 +97,7 @@ try:
                    for part in message['content'])
         print('PASS: native PNG attachment validated and sent unchanged', flush=True)
         assert any(message['role']=='tool' for message in requests[-1]['messages'])
-        print('PASS: Android adapter → core → verified HTTPS → real shell → saved history',flush=True)
+        print('PASS: Android adapter → core → verified HTTPS (JSON + SSE) → real shell → saved history',flush=True)
         original = snapshot['leaf']
         app.dispatch('retry',{})
         app.worker.join(120)

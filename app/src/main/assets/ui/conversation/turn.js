@@ -128,10 +128,17 @@ export function turnEvent(event) {
     case 'start':
       if (event.text) live.text = event.text;
       break;
+    case 'text_delta':
+      live.partial = (live.partial || '') + event.text;
+      live.phase = uiText('正在回答');
+      break;
     case 'text':
+      // Core publishes the full blocks after the stream, including any corrections.
+      live.partial = '';
       live.content.push({ kind: 'text', text: event.text });
       break;
     case 'cmd':
+      live.partial = '';
       live.content.push({ kind: 'cmd', text: event.text });
       live.phase = uiText('正在执行命令');
       break;
@@ -159,6 +166,15 @@ export function turnEvent(event) {
       break;
     case 'guard':
       toast(uiText('探索分支修改了工作区文件。请检查变更后再继续。'));
+      break;
+    case 'compacted':
+      toast(uiText('已压缩历史上下文，原对话仍可查看。'));
+      break;
+    case 'compact_failed':
+      toast(uiText('本次未能压缩历史上下文。'));
+      break;
+    case 'shortened':
+      toast(uiText('上下文空间有限，已缩短发送给模型的工具输出。'));
       break;
     case 'summary_failed':
       toast(uiText('摘要暂不可用，本次将使用节点问答。'));
