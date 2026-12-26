@@ -1,4 +1,5 @@
 """Integration tests for Android's core adapter using real logs, Git and local endpoints."""
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import httpx
+
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'app/src/main/assets/runtime'
@@ -19,6 +22,7 @@ sys.path.insert(0, str(RUNTIME))
 from core_bridge import Application, android_instructions
 from kaipi.store import Log
 from kaipi import core, providers, graph
+from kaipi.ledger import Price
 from kaipi.model import Usage
 from kaipi.providers import Reply
 
@@ -69,15 +73,20 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         original = self.app.session.log.path
         self.app.dispatch('new', {})
-        with patch('core_bridge.Log', wraps=Log) as read:
+        with patch.object(Log, 'open', wraps=Log.open) as read:
             self.app.snapshot()
             self.app.snapshot()
             self.assertEqual(read.call_count, 0)
             before = original.read_bytes()
             original.write_bytes(before + b'{"incomplete":')
             other = next(item for item in self.app.snapshot()['sessions'] if item['id'] == original.stem)
-            self.assertTrue(other['unavailable'])
+            self.assertEqual(other['turns'], 1)
+            self.assertEqual(read.call_count, 1)
             self.assertEqual(original.read_bytes(), before + b'{"incomplete":')
+            original.write_bytes(before + b'{not json}\n')
+            other = next(item for item in self.app.snapshot()['sessions'] if item['id'] == original.stem)
+            self.assertTrue(other['unavailable'])
+            self.assertEqual(original.read_bytes(), before + b'{not json}\n')
             original.write_bytes(before)
             restored = next(item for item in self.app.snapshot()['sessions'] if item['id'] == original.stem)
             self.assertEqual(restored['name'], 'Adapter test')
@@ -85,6 +94,21 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(restored.get('unavailable'))
             original.unlink()
             self.assertFalse(any(item['id'] == original.stem for item in self.app.snapshot()['sessions']))
+
+    def test_truncated_session_resumes_without_repair_until_append(self):
+        first = self.turn('before interruption')
+        path = self.app.session.log.path
+        self.app.dispatch('new', {})
+        original = path.read_bytes()
+        interrupted = original + b'{"incomplete":'
+        path.write_bytes(interrupted)
+        resumed = self.app.dispatch('resume', {'id': first['session']})
+        self.assertEqual(resumed['history'], first['history'])
+        self.assertEqual(path.read_bytes(), interrupted)
+        self.app.session._provider = self.app.session._cheap = Echo()
+        self.turn('after interruption')
+        self.assertTrue(path.read_bytes().startswith(original))
+        self.assertEqual(len(Log.open(path).state.nodes), 2)
 
     def test_android_environment_is_injected_only_for_new_android_sessions(self):
         self.assertEqual('', android_instructions(self.cwd))
@@ -310,6 +334,89 @@ class BridgeTests(unittest.TestCase):
         self.app.dispatch('new', {})
         self.app.dispatch('resume', {'id': old})
         self.assertEqual(side, self.app.snapshot()['leaf'])
+    def test_exploration_handles_network_retry_before_output_and_disconnect_after(self):
+        self.turn('trunk')
+        class Streaming(Echo):
+            calls = 0
+            async def stream(self, system, messages, points, progress):
+                self.calls += 1
+                if self.calls == 1:
+                    raise httpx.ReadTimeout('before response')
+                if self.calls == 2:
+                    cmd = {'type': 'tool_use', 'id': 't', 'name': 'bash',
+                           'input': {'command': 'echo changed >> example.txt'}}
+                    return Reply(content=[cmd], stop_reason='tool_use', usage=Usage(output=20))
+                progress.delta('partial output')
+                raise httpx.ReadTimeout('disconnected')
+        provider = Streaming()
+        self.app.session._provider = provider
+        with patch.object(self.app, 'publish', wraps=self.events.put) as publish:
+            state = self.turn('explore', explore=True)
+        kinds = [call.args[0]['data'].get('kind') for call in publish.call_args_list]
+        self.assertEqual(provider.calls, 3)
+        self.assertEqual(kinds.count('wait'), 1)
+        self.assertEqual(kinds.count('guard'), 1)
+        self.assertEqual((self.cwd / 'example.txt').read_text(), 'changed\n')
+        self.assertEqual(state['latest_attempt']['status'], 'aborted')
+        self.assertEqual(state['latest_attempt']['content'][-1]['text'], 'partial output')
+        self.assertTrue(state['retryable'])
+
+    def test_stop_stream_preserves_partial_output_and_allows_retry(self):
+        entered = threading.Event()
+        class Streaming(Echo):
+            async def stream(self, system, messages, points, progress):
+                progress.delta('Part one')
+                entered.set()
+                await asyncio.sleep(30)
+                raise AssertionError('stream was not cancelled')
+        self.app.session._provider = Streaming()
+        self.app.dispatch('turn', {'text': 'stream please'})
+        self.assertTrue(entered.wait(5))
+        self.app.dispatch('stop', {})
+        self.app.worker.join(3)
+        self.assertFalse(self.app.worker.is_alive())
+        events = []
+        while not self.events.empty():
+            events.append(self.events.get())
+        self.assertEqual(events[-1]['event'], 'settled')
+        state = events[-1]['data']
+        self.assertFalse(state['busy'])
+        self.assertTrue(state['retryable'])
+        self.assertEqual(state['history'], [])
+        self.assertEqual(state['latest_attempt']['status'], 'aborted')
+        self.assertEqual(state['latest_attempt']['content'], [{'kind': 'text', 'text': 'Part one'}])
+        self.app.session._provider = Echo()
+        self.assertEqual(self.retry()['history'][-1]['input'], 'stream please')
+
+    def test_auto_compaction_follows_the_current_path_and_preserves_history(self):
+        class LongHistory(Echo):
+            def complete(self, system, messages, points):
+                if len(messages) == 1 and '<transcript>' in str(messages):
+                    text = '{"goal":"read","progress":"read a file","next":"review"}'
+                    return Reply(content=[{'type': 'text', 'text': text}], stop_reason='end_turn', usage=Usage(output=32))
+                return Reply(content=[{'type': 'text', 'text': 'original ' * 240}],
+                             stop_reason='end_turn', usage=Usage(input_uncached=8500, output=500))
+        self.app.session._provider = LongHistory()
+        self.app.session.pricing.models[Echo.model] = Price(context=10000)
+        first = self.turn('read')
+        self.assertFalse(first['compacted'])
+        with patch.object(self.app, 'publish', wraps=self.events.put) as publish:
+            second = self.turn('continue')
+        self.assertIn('compacted', [call.args[0]['data'].get('kind') for call in publish.call_args_list])
+        self.assertTrue(second['compacted'])
+        self.assertEqual(second['history'][:1], first['history'])
+        self.assertFalse(self.app.dispatch('go', {'id': first['leaf']})['compacted'])
+        self.assertTrue(self.app.dispatch('go', {'id': second['leaf']})['compacted'])
+
+    def test_full_context_error_suggests_available_android_actions(self):
+        self.app.session.pricing.models[Echo.model] = Price(context=1024)
+        for language in ('zh', 'en'):
+            self.app.dispatch('preferences', {'language': language})
+            state = self.turn('x' * 8000)
+            self.assertEqual(state['latest_attempt']['status'], 'aborted')
+            self.assertNotIn('/compact', state['turn_error'])
+            self.assertIn('从较早的节点继续', state['turn_error'])
+
     def test_stop_and_provider_failure_are_delivered_after_persistence(self):
         entered, release = threading.Event(), threading.Event()
         class Blocked(Echo):
@@ -395,7 +502,7 @@ class BridgeTests(unittest.TestCase):
             self.app.session.idle.set()
         restored = Application(self.cwd, self.events.put)
         self.assertEqual('indigo', restored.snapshot()['appearance']['color'])
-    def test_code_rewind_uses_core_checkpoint(self):
+    def test_node_details_and_navigation_leave_workspace_untouched(self):
         file = self.cwd / 'example.txt'
         file.write_text('before')
         root = self.turn()['leaf']
@@ -407,13 +514,19 @@ class BridgeTests(unittest.TestCase):
                     return Reply(content=[{'type':'tool_use','id':'t','name':'bash','input':{'command':"printf after > example.txt"}}], stop_reason='tool_use', usage=Usage(output=3))
                 return super().complete(*args)
         self.app.session._provider = Write()
-        self.turn('change file')
+        last = self.turn('change file')['leaf']
         self.assertEqual('after', file.read_text())
         detail = self.app.dispatch('node', {'id':root})
-        self.assertEqual(['example.txt'], detail['paths'])
-        self.app.dispatch('rewind', {'id':root,'mode':'both'})
-        self.assertEqual('before', file.read_text())
-        self.assertEqual(root, self.app.snapshot()['leaf'])
+        self.assertEqual(detail['content'], [{'kind': 'text', 'text': 'A useful answer.'}])
+        self.assertNotIn('paths', detail)
+        self.assertNotIn('has_snapshot', detail)
+        with self.assertRaisesRegex(ValueError, '不支持的操作'):
+            self.app.dispatch('rewind', {'id': root, 'mode': 'both'})
+        self.assertEqual(last, self.app.snapshot()['leaf'])
+        state = self.app.dispatch('go', {'id': root})
+        self.assertEqual(root, state['leaf'])
+        self.assertEqual(2, len(state['nodes']))
+        self.assertEqual('after', file.read_text())
     def test_image_preview_is_scoped_to_frozen_request_without_leaking_conversion_notes(self):
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFUlEQVR4nGM0S/RiYGBgYGBgYoABAA/6AOUTlqL+AAAAAElFTkSuQmCC'
         gif = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
@@ -425,10 +538,17 @@ class BridgeTests(unittest.TestCase):
         answer = '冬日街景。\n\n' + note + '\n\n补充一点。'
         expected = '冬日街景。\n\n补充一点。'
         reply = Reply(content=[{'type': 'text', 'text': answer}], stop_reason='end_turn', usage=Usage(output=8))
-        with (patch.object(Echo, 'complete', return_value=reply),
-              patch.object(self.app, 'publish', wraps=self.events.put) as publish):
+        class StreamingImage(Echo):
+            async def stream(self, system, messages, points, progress):
+                for char in answer:
+                    progress.delta(char)
+                return reply
+        self.app.session._provider = StreamingImage()
+        with patch.object(self.app, 'publish', wraps=self.events.put) as publish:
             state = self.operation('turn', {'text': '请看这张图', 'attachments': files})
         events = [call.args[0]['data'] for call in publish.call_args_list]
+        streamed = ''.join(event['text'] for event in events if event.get('kind') == 'text_delta')
+        self.assertEqual(streamed, answer.replace(note, ''))
         self.assertIn(expected, [event['text'] for event in events if event.get('kind') == 'text'])
         self.assertEqual(state['nodes'][-1]['answer'], expected)
         turn = state['history'][-1]

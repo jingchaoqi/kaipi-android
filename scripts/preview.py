@@ -4,6 +4,7 @@
 Uses the real Android adapter, core, logs and Git with a deterministic test provider.
 """
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,6 @@ import secrets
 import sys
 import tempfile
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -54,8 +54,17 @@ class FixtureProvider:
     model = 'openai/gpt-5.6'
     def __init__(self): self.failed = set()
     def count_tokens(self, text): return len(text)//2
+    async def stream(self, system, messages, cache_points, progress):
+        await asyncio.sleep(.35)
+        reply = self.complete(system, messages, cache_points)
+        for block in reply.content:
+            if block['type'] == 'text':
+                text = block['text']
+                for i in range(0, len(text), 12):
+                    progress.delta(text[i:i+12])
+                    await asyncio.sleep(.05)
+        return reply
     def complete(self, system, messages, cache_points):
-        time.sleep(.55)
         if args.retry_fixture:
             question = next((b['text'] for m in reversed(messages) if m['role']=='user' for b in (m['content'] if isinstance(m['content'],list) else []) if b.get('type')=='text' and not b['text'].startswith('<kaipi:')), '')
             tool_result = any(b.get('type')=='tool_result' for b in messages[-1]['content'])
@@ -81,10 +90,12 @@ app.session.rename('让一个想法，长成一个产品')
 if args.seed:
     from kaipi.model import NodeCreated, NodeCompleted, new_id
     log = app.session.log
-    def node(parent, question, answer, tokens=1250):
+    def node(parent, question, answer, tokens=None):
+        if tokens is None:
+            tokens = (log.state.nodes[parent].context_tokens if parent else 800) + 450
         nid = new_id()
         log.append(NodeCreated(id=nid,parent_id=parent,model='openai/gpt-5.6'))
-        log.append(NodeCompleted(id=nid,payload=[{'role':'user','content':[{'type':'text','text':question}]},{'role':'assistant','content':[{'type':'text','text':answer}]}],usage=Usage(input_uncached=tokens,output=240),context_tokens=tokens))
+        log.append(NodeCompleted(id=nid,payload=[{'role':'user','content':[{'type':'text','text':question}]},{'role':'assistant','content':[{'type':'text','text':answer}]}],usage=Usage(input_uncached=tokens-240,output=240),context_tokens=tokens))
         return nid
     root = node(None,'我想做一个让人愿意每天打开的阅读应用。','我们可以从「每天打开的理由」出发，而不是先列功能。\n\n一个好的阅读产品，应该让人觉得**又发现了一点有意思的东西**，而不是又完成了一项任务。')
     a = node(root,'先梳理一下产品最重要的体验原则。','### 三个体验原则\n\n1. **轻盈的开始**：打开就能读，没有选择负担。\n2. **自然的积累**：收藏与批注融入阅读过程。\n3. **安静的陪伴**：用内容邀请回访，不用数字制造焦虑。')

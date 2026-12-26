@@ -9,19 +9,22 @@ command that takes a node id, over the session's nodes. Without a tty (a pipe, t
 from __future__ import annotations
 
 import asyncio
+import re
+import select
 import threading
 import time
 from collections.abc import Callable, Iterable
+from copy import copy
 from dataclasses import dataclass
 from functools import partial
 from io import StringIO
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from typing import Any
+from typing import Any, cast
 
 import typer
 from prompt_toolkit import PromptSession, print_formatted_text
-from prompt_toolkit.application import Application, get_app, run_in_terminal
+from prompt_toolkit.application import Application, get_app, get_app_session, run_in_terminal
 from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.data_structures import Point
@@ -29,12 +32,14 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Always, Condition
 from prompt_toolkit.formatted_text import ANSI, FormattedText, to_formatted_text
 from prompt_toolkit.history import FileHistory
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.input import Input
+from prompt_toolkit.key_binding import KeyBindings, KeyPress
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.output.vt100 import Vt100_Output
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
@@ -57,6 +62,7 @@ from kaipi import (
     update,
     views,
 )
+from kaipi.display import DIM, RED, RESET
 from kaipi.i18n import tr
 from kaipi.store import kaipi_dir
 
@@ -73,12 +79,14 @@ PHASES = (
     "整理回答",
     "整理结果",
     "生成标题",
+    "压缩历史",
     "正在停止",
     "已完成",
     "已停止",
     "未完成",
 )
 PHASE_WIDTH = 8  # Chinese uses four full-width characters; English is measured at render time.
+EDITOR_ROWS = 5  # Two prompt rows and the three-line toolbar.
 QUEUE_LIMIT = 3
 QUEUE_FULL = "最多可排队 3 条消息，当前输入已保留 · ↑ 撤回最新排队消息"
 
@@ -98,6 +106,28 @@ def markdown(text: str, width: int, *, color: bool = True, indent: int = 0) -> s
         end="",
     )
     return stream.getvalue()
+
+
+def live_markdown(text: str, width: int, rows: int) -> FormattedText:
+    """Limit Rich's work to the visible tail, preserving an open code fence."""
+    lines = text.rsplit("\n", rows * 2)
+    if len(lines) > rows * 2:
+        prefix = lines.pop(0)
+        opening = marker = ""
+        for match in re.finditer(r"^ {0,3}(`{3,}|~{3,})(.*)$", prefix, re.M):
+            run, info = match.groups()
+            if not marker:
+                opening, marker = match[0], run
+            elif run.startswith(marker) and not info.strip():
+                opening = marker = ""
+        if opening:
+            lines.insert(0, opening)
+    body = "\n".join(line[-width * rows :] for line in lines)
+    rendered = markdown(body, width, indent=min(2, width - 1))
+    preview = to_formatted_text(ANSI("\n".join(rendered.splitlines()[-rows:])))
+    # Keep the newest line visible when the queue takes space from the preview.
+    preview.append(("[SetCursorPosition]", ""))
+    return preview
 
 
 def short_line(text: str, width: int, *, collapse: bool = True) -> str:
@@ -128,15 +158,23 @@ def command_summary(command: str) -> str:
     return tr("执行命令")
 
 
-def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
-    """Browse the same tree for /tree, /go and /rewind; only Enter commits a choice."""
-    rows = views.tree_rows(s, compact=True, live_only=not rewind)
+def pick_node(s: core.Session, *, graft: bool = False) -> str | None:
+    """Browse live nodes for /tree, /go and /graft. Only Enter commits a choice."""
+    rows = views.tree_rows(s, compact=True, live_only=True)
     if not rows:
         print(tr("还没有可选择的节点"))
         return None
     st = s.log.state
     ids = [nid for nid, _ in rows]
     index = ids.index(s.leaf) if s.leaf in ids else len(ids) - 1
+    blocked: set[str] = set()
+    if graft:
+        blocked = {e.src_id for e in s.pending}
+        if s.leaf:
+            blocked.update(n.id for n in graph.lineage(st, s.leaf))
+        index = next((i for i, nid in enumerate(ids) if nid not in blocked), -1)
+        if index < 0:
+            raise ValueError(tr("没有可嫁接的其他节点"))
     trunk = graph.trunk(st)
     trunk_ids = {n.id for n in graph.lineage(st, trunk)} if trunk else set()
     remembered: dict[str, str] = {}
@@ -165,7 +203,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
     @kb.add("right")
     def child(event: Any) -> None:
         nid = ids[index]
-        children = [n for n in graph.children(st, nid, live_only=False) if n.id in ids]
+        children = graph.children(st, nid)
         if children:
             target = remembered.get(nid) or next(
                 (n.id for n in children if n.id in trunk_ids), children[-1].id
@@ -174,7 +212,8 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
 
     @kb.add("enter", eager=True)
     def accept(event: Any) -> None:
-        event.app.exit(result=ids[index])
+        if ids[index] not in blocked:
+            event.app.exit(result=ids[index])
 
     @kb.add("escape", eager=True)
     @kb.add("c-c")
@@ -203,15 +242,21 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         cost = s.pricing.price(n.model).cost(n.usage)
         grafts = ", ".join(s.name(g.src_id) for g in n.grafts) or tr("无")
         role = tr("主线") if n.id == trunk else tr("探索分支：下一句从此分叉")
-        action = tr("选择后预览文件并确认回退方式") if rewind else role
+        if graft:
+            role = (
+                tr("已在当前路径或待嫁接列表中")
+                if n.id in blocked
+                else tr("嫁接到下一条消息，当前位置不变")
+            )
         return "\n".join(
             short_line(line, width)
             for line in [
                 f"{s.name(n.id)} · {context.user_input(n)}",
+                "↳ " + (context.final_answer(n) or tr("无")),
                 tr(
                     "{own} tokens · ${cost:.4f} · 嫁接：{grafts}", own=own, cost=cost, grafts=grafts
                 ),
-                action,
+                role,
             ]
         )
 
@@ -226,7 +271,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         layout=Layout(
             HSplit(
                 [
-                    Label(tr("回退到节点") if rewind else tr("会话树 · 选择继续的位置")),
+                    Label(tr("会话树 · 选择嫁接来源") if graft else tr("会话树 · 选择继续的位置")),
                     Window(
                         control,
                         height=Dimension(max=menus.MAX_ROWS),
@@ -237,7 +282,7 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
                     Label(details),
                     Label(
                         tr("↑↓ 浏览 · ←父节点 →子节点 · Enter ")
-                        + (tr("选择") if rewind else tr("从此继续"))
+                        + (tr("嫁接") if graft else tr("从此继续"))
                         + tr(" · Esc 取消")
                     ),
                 ]
@@ -252,10 +297,6 @@ def pick_node(s: core.Session, *, rewind: bool = False) -> str | None:
         return app.run()
     except (EOFError, KeyboardInterrupt):
         return None
-
-
-def pick_rewind(s: core.Session) -> str | None:
-    return pick_node(s, rewind=True)
 
 
 def pick_session(s: core.Session) -> str | None:
@@ -363,6 +404,42 @@ def _read_paste(paths: list[Path] | None) -> tuple[list[attachments.Attachment],
     return [attachments.Attachment.read(p) for p in paths], ""
 
 
+@dataclass
+class _PromptInput:
+    """Pause previews while prompt_toolkit disambiguates Esc from e.g. an arrow."""
+
+    source: Input
+    pending: bool = False
+
+    def read_keys(self) -> list[KeyPress]:
+        # Even a batch of complete keys can end in an undecoded Esc.
+        self.pending = True
+        return self.source.read_keys()
+
+    def flush_keys(self) -> list[KeyPress]:
+        self.pending = False
+        return self.source.flush_keys()
+
+    def readable(self) -> bool:
+        """A repaint can run before the event loop dispatches input."""
+        try:
+            return bool(select.select([self.source], [], [], 0)[0])
+        except (OSError, ValueError, NotImplementedError):
+            return False  # Some terminals have no selectable descriptor.
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.source, name)
+
+
+class _Editor(HSplit):
+    """Keep the prompt and toolbar intact when the preview and menu compete for space."""
+
+    def preferred_height(self, width: int, max_available_height: int) -> Dimension:
+        height = super().preferred_height(width, max_available_height)
+        height.min = min(EDITOR_ROWS, height.preferred)
+        return height
+
+
 class Terminal:
     def __init__(self, s: core.Session) -> None:
         self.s = s
@@ -382,6 +459,10 @@ class Terminal:
         self._bar_width = 0
         self._title = ""
         self._text: list[str] = []
+        self._draft_answer = ""
+        self._preview = self._prepared = FormattedText()
+        self._preview_key = ("", 0, 0)
+        self._rendering = False
         self._intent = ""
         self._tool_section = False
         self._output: SimpleQueue[str] | None = None
@@ -507,7 +588,9 @@ class Terminal:
         return kb
 
     def _setup_prompt(self) -> None:
+        self._keys = _PromptInput(get_app_session().input)
         self.session: PromptSession[str] = PromptSession(
+            input=cast(Input, self._keys),
             message=self.message,
             history=FileHistory(str(kaipi_dir(self.s.cwd) / "history")),
             bottom_toolbar=self.toolbar,
@@ -531,25 +614,26 @@ class Terminal:
             if isinstance(container, FloatContainer):
                 floats.extend(f for f in container.floats if not f.ycursor)
                 container.floats = []
+
         self.session.layout.container = FloatContainer(
             HSplit(
                 [
+                    Window(
+                        FormattedTextControl(lambda: self._preview),
+                        height=lambda: Dimension(max=self._preview_key[2]),
+                        dont_extend_height=True,
+                        wrap_lines=False,
+                    ),
                     Window(),
                     CompletionsMenu(max_height=menus.MAX_ROWS, scroll_offset=1),
-                    Window(
-                        FormattedTextControl(self.queue_rows),
-                        height=lambda: (
-                            QUEUE_LIMIT + 1
-                            if self.pending or self.session.default_buffer.complete_state is None
-                            else 0
-                        ),
-                    ),
-                    prompt_layout,
+                    Window(FormattedTextControl(self.queue_rows), height=self._queue_height),
+                    _Editor([prompt_layout]),
                 ]
             ),
             floats,
         )
         self.session.app.before_render += self.update_title
+        self.session.app.before_render += self._refresh_preview
         self.session.default_buffer.on_text_changed += self.refresh_completions
         self.session.default_buffer.on_cursor_position_changed += self.refresh_completions
 
@@ -697,13 +781,21 @@ class Terminal:
             self._title = title
 
     def rule(self) -> str:
-        return f"{cli.DIM}{'─' * self.columns()}{cli.RESET}"
+        return f"{DIM}{'─' * self.columns()}{RESET}"
 
     def label(self) -> str:
         return f"{self.s.name(self.s.leaf)}> "
 
     def message(self) -> ANSI:
         return ANSI(f"{self.rule()}\n{self.label()}")
+
+    def _queue_height(self) -> int:
+        if not self.pending:
+            return 0
+        available = self.session.output.get_size().rows - EDITOR_ROWS
+        if self.session.default_buffer.complete_state is not None:
+            available -= 1  # Even a short terminal needs one row for the selected command.
+        return min(len(self.pending) + 1, max(0, available))
 
     def queue_rows(self) -> FormattedText:
         if not self.pending:
@@ -767,7 +859,7 @@ class Terminal:
 
         def paint(text: str, source: tuple[int, int, int]) -> str:
             r, g, b = (round(a + (z - a) * fade) for a, z in zip(source, IDLE_COLOR, strict=True))
-            return f"\033[38;2;{r};{g};{b}m{text}{cli.RESET}"
+            return f"\033[38;2;{r};{g};{b}m{text}{RESET}"
 
         track = "".join(paint("•", color) for color in self._track_colors)
         shimmer = "".join(
@@ -802,6 +894,62 @@ class Terminal:
             await asyncio.sleep(1 / FPS)
         app.invalidate()
 
+    def _paint_preview(self, app: Application[str]) -> None:
+        """Keep a new frame off the tty until layout and screen diff are complete."""
+        previous, self._preview = self._preview, self._prepared
+        if not isinstance(app.output, Vt100_Output):
+            return
+        # A discarded diff must also leave the renderer at the last visible frame.
+        renderer = copy(app.renderer)
+        frame = StringIO()
+        app.renderer.output = Vt100_Output(frame, app.output.get_size)
+
+        def publish(app: Application[str]) -> None:
+            app.after_render -= publish
+            app.renderer.output = renderer.output
+            if self._keys.readable() or self._preview_paused:
+                app.renderer, self._preview = renderer, previous
+                return
+            app.output.write_raw(frame.getvalue())
+            app.output.flush()
+
+        app.after_render += publish
+
+    def _refresh_preview(self, app: Application[str]) -> None:
+        """Repaint just the visible tail. Only the final answer enters scrollback."""
+        text = self._draft_answer
+        if not text:
+            if self._preview_key[2]:
+                self._preview = self._prepared = FormattedText()
+                self._preview_key = ("", 0, 0)
+            return
+        if self._preview_paused:
+            return
+        if self._preview is not self._prepared:
+            self._paint_preview(app)
+        size = app.output.get_size()
+        width, rows = max(1, size.columns - 1), max(1, size.rows - EDITOR_ROWS)
+        key = (text, width, rows)
+        if key == self._preview_key or self._rendering:
+            return
+
+        async def render() -> None:
+            try:
+                preview = await asyncio.to_thread(live_markdown, text, width, rows)
+                if self._draft_answer.startswith(text):
+                    self._prepared, self._preview_key = preview, key
+                    app.invalidate()
+                await asyncio.sleep(0.05)
+            finally:
+                self._rendering = False
+
+        self._rendering = True
+        app.create_background_task(render())
+
+    @property
+    def _preview_paused(self) -> bool:
+        return self._keys.pending or self.stop.is_set()
+
     def hook(self, kind: str, text: str) -> None:
         if kind == "phase":
             if text == "生成标题":
@@ -816,11 +964,15 @@ class Terminal:
                 "text": "整理回答",
                 "ledger": "整理结果",
             }.get(kind, self.phase)
-            if kind == "text":
+            if kind == "text_delta":
+                self.phase = "整理回答"
+                self._draft_answer += text
+            elif kind == "text":
                 # Text before a tool call is its explanation; text at the end of the
                 # turn is the answer. Hold it until we know which one it is.
                 self._text.append(text)
             elif kind == "cmd":
+                self._draft_answer = ""
                 self._tool_section = True
                 if self._text:
                     self._intent = markdown("\n\n".join(self._text), 120, color=False)
@@ -835,9 +987,7 @@ class Terminal:
                 ]:
                     line = short_line(content, width)
                     padding = " " * (row_width - get_cwidth(line))
-                    self.write(
-                        " " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{cli.RESET}"
-                    )
+                    self.write(" " * indent + f"\033[48;2;59;66;64m{style}{line}{padding}{RESET}")
             elif kind != "out":  # Tool output stays in the node.
                 if kind == "ledger":
                     self.flush_answer()
@@ -877,6 +1027,7 @@ class Terminal:
                 markdown(text, self.columns() - 1, indent=min(2, max(0, self.columns() - 2))),
                 end="",
             )
+        self._draft_answer = ""
 
     def replay(self) -> None:
         def question(node: str, text: str) -> None:
@@ -953,6 +1104,10 @@ class Terminal:
 
         self.stop.clear()
         self.done.clear()
+        self._keys.pending = False
+        # Allow split escape sequences without the default half-second wait.
+        idle_timeout = self.session.app.ttimeoutlen
+        self.session.app.ttimeoutlen = 0.02
         self.running = True
         self.phase = "准备中"
         self._text.clear()
@@ -966,6 +1121,7 @@ class Terminal:
         started = False
 
         def finish() -> None:
+            self.session.app.ttimeoutlen = idle_timeout
             self.running = False
             self.paused = "err" in outcome and (self.paused or bool(self.pending))
             self._continue_explore = exploration if self.paused else False
@@ -982,14 +1138,8 @@ class Terminal:
             )
             # Keep the editor alive on failure. Restarting it can lose keys typed
             # between the final redraw and the next prompt, especially after Esc.
-            if isinstance(err, agent.Failed):
-                cli.after_failure(self.s, err, emit=self.write)
-                outcome["reported"] = True
-            elif (
-                isinstance(err, agent.Interrupted)
-                and not self.s.log.state.nodes[err.node_id].guard_dirty
-            ):
-                cli.after_interrupt(self.s, err, emit=self.write)
+            if isinstance(err, (agent.Failed, agent.Interrupted)):
+                cli.after_abort(self.s, err, emit=self.write)
                 outcome["reported"] = True
 
         async def redraw(app: Application[str]) -> None:
@@ -1020,7 +1170,7 @@ class Terminal:
                 app.invalidate()
                 if finished and (
                     ("err" in outcome and not outcome.get("reported"))
-                    or ("ok" in outcome and (self.pending or outcome["ok"][1]))
+                    or ("ok" in outcome and self.pending)
                 ):
                     app.exit(result="")
 
@@ -1039,19 +1189,8 @@ class Terminal:
                 finish()
             self.drain_output()
             self._output = None
-        if "err" in outcome:
-            err = outcome["err"]
-            if isinstance(err, agent.Interrupted):
-                if not outcome.get("reported"):
-                    cli.after_interrupt(self.s, err)
-                return line
-            if isinstance(err, agent.Failed):
-                if not outcome.get("reported"):
-                    cli.after_failure(self.s, err)
-                return line
-            raise err
-        nid, dirty = outcome["ok"]
-        cli.after_turn(self.s, nid, dirty)
+        if "err" in outcome and not outcome.get("reported"):
+            raise outcome["err"]
         return line
 
 
@@ -1059,7 +1198,7 @@ def loop(s: core.Session) -> None:
     t = Terminal(s)
     if s.leaf:
         t.replay()
-    update.background(lambda text: print(f"\n{cli.DIM}{text}{cli.RESET}\n"))
+    update.background(lambda text: print(f"\n{DIM}{text}{RESET}\n"))
     line = ""
     while True:
         try:
@@ -1120,12 +1259,12 @@ def loop(s: core.Session) -> None:
                     cli.clear_terminal()
                     t = Terminal(s)
                     t.replay()
-                elif name == "statusline":
+                elif name in ("statusline", "compact"):
                     t._bar_at = 0.0
             else:
                 following = t.turn(line)
         except (EOFError, KeyboardInterrupt):
             return
         except (typer.BadParameter, ValueError) as e:
-            print(f"{cli.RED}{e}{cli.RESET}")
+            print(f"{RED}{e}{RESET}")
         line = following

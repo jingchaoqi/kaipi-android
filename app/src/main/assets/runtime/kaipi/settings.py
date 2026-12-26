@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
+
+from kaipi.files import atomic_write
 
 STATUSLINE_ITEMS = {
     "provider": "提供商",
@@ -40,6 +41,10 @@ def read() -> dict[str, Any]:
         return {}
 
 
+def auto_compact() -> bool:
+    return read().get("auto_compact") is not False
+
+
 def auto_check_updates() -> bool:
     value = read().get("auto_check_updates")
     return value if isinstance(value, bool) else not bool(os.environ.get("KAIPI_NO_UPDATE_CHECK"))
@@ -65,14 +70,4 @@ def statusline() -> dict[str, str]:
 
 def save(changes: dict[str, Any]) -> None:
     data = read() | changes
-    target = path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=target.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-        os.replace(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    atomic_write(path(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")

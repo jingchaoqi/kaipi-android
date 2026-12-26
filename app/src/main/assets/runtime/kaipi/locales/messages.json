@@ -139,13 +139,9 @@
     "zh": "会话费用",
     "en": "Session cost"
   },
-  "\n{bold}kaipi {v1} · 状态{reset}\n": {
-    "zh": "\n{bold}kaipi {v1} · 状态{reset}\n",
-    "en": "\n{bold}kaipi {v1} · Status{reset}\n"
-  },
-  "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n": {
-    "zh": "\n  {dim}上下文为当前节点最近请求记录；待嫁接内容未计入。{reset}\n",
-    "en": "\n  {dim}Context reflects the current node's latest request; pending grafts are excluded.{reset}\n"
+  "\n{BOLD}kaipi {v1} · 状态{RESET}\n": {
+    "zh": "\n{BOLD}kaipi {v1} · 状态{RESET}\n",
+    "en": "\n{BOLD}kaipi {v1} · Status{RESET}\n"
   },
   "探索分支未并入主干": {
     "zh": "探索分支未并入主干",
@@ -171,10 +167,6 @@
     "zh": "{v0}  {when}  {v2:>3} 轮  {v3}{mark}",
     "en": "{v0}  {when}  {v2:>3} turns  {v3}{mark}"
   },
-  "{BOLD}这个目录里的对话{RESET}": {
-    "zh": "{BOLD}这个目录里的会话{RESET}",
-    "en": "{BOLD}Sessions in this directory{RESET}"
-  },
   "序号（回车取消）": {
     "zh": "序号（回车取消）",
     "en": "Number (Enter to cancel)"
@@ -187,9 +179,9 @@
     "zh": "{DIM}已经在这个会话里{RESET}",
     "en": "{DIM}Already in this session{RESET}"
   },
-  "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{v7}": {
-    "zh": "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{v7}",
-    "en": "{GREEN}Resumed {v1}  {v2}{RESET}  {DIM}{v5} turns, cursor at {v6}{v7}"
+  "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{RESET}": {
+    "zh": "{GREEN}接上 {v1}  {v2}{RESET}  {DIM}{v5} 轮，光标在 {v6}{RESET}",
+    "en": "{GREEN}Resumed {v1}  {v2}{RESET}  {DIM}{v5} turns, cursor at {v6}{RESET}"
   },
   "用法：/rename <名字>": {
     "zh": "用法：/rename <名字>",
@@ -215,6 +207,18 @@
     "zh": "生成标题",
     "en": "Naming"
   },
+  "max_steps": {
+    "zh": "已达到本轮执行步数上限",
+    "en": "The turn reached its step limit"
+  },
+  "max_tokens": {
+    "zh": "模型输出达到长度上限，回复已截断",
+    "en": "The model reached its output limit and the reply was cut short"
+  },
+  "refusal": {
+    "zh": "模型拒绝了本次请求",
+    "en": "The model declined the request"
+  },
   "{RED}这一轮没能完成：{err}{RESET}": {
     "zh": "{RED}这一轮没能完成：{err}{RESET}",
     "en": "{RED}This turn could not finish: {err}{RESET}"
@@ -226,10 +230,6 @@
   "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}": {
     "zh": "{RED}已停止。这一轮作废，不会进入之后的上下文；花掉的 token 已记账。{RESET}",
     "en": "{RED}Stopped. This turn is excluded from future context; tokens used have been recorded.{RESET}"
-  },
-  "被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?": {
-    "zh": "被停掉的探索改动了工作树，回滚吗（git checkout -- . && git clean -fd）?",
-    "en": "The stopped exploration changed the working tree. Revert (git checkout -- . && git clean -fd)?"
   },
   "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}": {
     "zh": "{DIM}下一句会从 {v1} 重新长出一个兄弟节点{RESET}",
@@ -263,13 +263,13 @@
     "zh": "跳转到节点；不带参数打开会话树导航",
     "en": "Go to a node; without arguments, open the tree navigator"
   },
-  "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]": {
-    "zh": "<节点id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-    "en": "<node-id> [--depth leaf|leaf+summary|branch] [--with-tool <id>...]"
+  "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]": {
+    "zh": "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
+    "en": "[node-id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]"
   },
-  "把那个节点嫁接进下一句输入，只搬结论": {
-    "zh": "把那个节点嫁接进下一句输入，只搬结论",
-    "en": "Graft a node's conclusion into the next message"
+  "选择节点，把结论嫁接到下一条消息": {
+    "zh": "选择节点，把结论嫁接到下一条消息",
+    "en": "Choose a node to graft its conclusion into the next message"
   },
   "<节点id>": {
     "zh": "<节点id>",
@@ -290,14 +290,6 @@
   "显示主干，或把主干钉到某个节点": {
     "zh": "显示主干，或把主干钉到某个节点",
     "en": "Show the trunk, or pin it to a node"
-  },
-  "[节点id] [both|code|conversation]": {
-    "zh": "[节点id] [both|code|conversation]",
-    "en": "[node-id] [both|code|conversation]"
-  },
-  "回退：上下键选节点，再选回退方式": {
-    "zh": "回退：上下键选节点，再选回退方式",
-    "en": "Rewind: select a node with arrows, then choose what to restore"
   },
   "当前状态：模型、会话、上下文、用量与费用": {
     "zh": "当前状态：模型、会话、上下文、用量与费用",
@@ -383,9 +375,9 @@
     "zh": "  {title} | {directory} | {v2} 个节点 | ${v3:.4f}\n",
     "en": "  {title} | {directory} | {v2} nodes | ${v3:.4f}\n"
   },
-  "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n": {
-    "zh": "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n",
-    "en": "  {DIM}Resume this session:{RESET}\n  {GREEN}kaipi -r {v3}{v4}\n"
+  "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n": {
+    "zh": "  {DIM}恢复此会话：{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n",
+    "en": "  {DIM}Resume this session:{RESET}\n  {GREEN}kaipi -r {v3}{RESET}\n"
   },
   "  {DIM}本次尚无对话。{RESET}\n\n  重新开始：kaipi\n": {
     "zh": "  {DIM}本次尚无会话。{RESET}\n\n  重新开始：kaipi\n",
@@ -410,10 +402,6 @@
   "目标节点（回车取消）": {
     "zh": "目标节点（回车取消）",
     "en": "Target node (Enter to cancel)"
-  },
-  "还没有可回退的节点": {
-    "zh": "还没有可回退的节点",
-    "en": "No nodes to rewind to yet"
   },
   "{BOLD}👋 第一次用 kaipi，先花一分钟配两件事。{RESET}": {
     "zh": "{BOLD}👋 第一次用 kaipi，先花一分钟配两件事。{RESET}",
@@ -483,17 +471,9 @@
     "zh": "探索分支：下一句从此分叉",
     "en": "Exploration: branch from here"
   },
-  "选择后预览文件并确认回退方式": {
-    "zh": "选择后预览文件并确认回退方式",
-    "en": "Preview files and choose what to restore"
-  },
   "{own} tokens · ${cost:.4f} · 嫁接：{grafts}": {
     "zh": "{own} tokens · ${cost:.4f} · 嫁接：{grafts}",
     "en": "{own} tokens · ${cost:.4f} · grafts: {grafts}"
-  },
-  "回退到节点": {
-    "zh": "回退到节点",
-    "en": "Rewind to a node"
   },
   "会话树 · 选择继续的位置": {
     "zh": "会话树 · 选择继续的位置",
@@ -502,10 +482,6 @@
   "↑↓ 浏览 · ←父节点 →子节点 · Enter ": {
     "zh": "↑↓ 浏览 · ←父节点 →子节点 · Enter ",
     "en": "↑↓ browse · ← parent → child · Enter "
-  },
-  "选择": {
-    "zh": "选择",
-    "en": "select"
   },
   "从此继续": {
     "zh": "从此继续",
@@ -698,10 +674,6 @@
   "↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置": {
     "zh": "↑↓ 选择 · Enter 确认 · Esc 退出，不修改配置",
     "en": "↑↓ select · Enter confirm · Esc cancel without changes"
-  },
-  "{BOLD}选择 API 提供商{RESET}": {
-    "zh": "{BOLD}选择 API 提供商{RESET}",
-    "en": "{BOLD}Choose an API provider{RESET}"
   },
   "序号：": {
     "zh": "序号：",
@@ -975,26 +947,6 @@
     "zh": "  （缓存前缀未改变）",
     "en": "  (no prefix changes)"
   },
-  "{v0} has no snapshot (not a git repo?)": {
-    "zh": "{v0} 没有代码快照（可能不是 Git 仓库）",
-    "en": "{v0} has no snapshot (not a git repo?)"
-  },
-  "files a code rewind to {v0} would restore: {v1}": {
-    "zh": "回退代码到 {v0} 将恢复这些文件：{v1}",
-    "en": "files a code rewind to {v0} would restore: {v1}"
-  },
-  "mode must be both | code | conversation": {
-    "zh": "回退方式必须是 both | code | conversation",
-    "en": "mode must be both | code | conversation"
-  },
-  "{v0} is not live; restore it or rewind code only": {
-    "zh": "{v0} 已归档或废弃，请先恢复或只回退代码",
-    "en": "{v0} is not live; restore it or rewind code only"
-  },
-  "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo": {
-    "zh": "已将 {v0} 个文件恢复到 {v1}；回退前的状态保存在 refs/kaipi/undo",
-    "en": "restored {v0} file(s) to {v1}; previous state at refs/kaipi/undo"
-  },
   "{BOLD}session {v1}  started on {v2}{RESET}": {
     "zh": "{BOLD}会话 {v1}  初始模型 {v2}{RESET}",
     "en": "{BOLD}session {v1}  started on {v2}{RESET}"
@@ -1023,25 +975,13 @@
     "zh": "{RED}API 丢弃的思考块（前缀改变）：{dropped}{RESET}",
     "en": "{RED}thinking blocks dropped by the API (prefix edits): {dropped}{RESET}"
   },
-  "{RED}exploration branch dirtied the working tree{RESET}": {
-    "zh": "{RED}探索分支改动了工作树{RESET}",
-    "en": "{RED}exploration branch dirtied the working tree{RESET}"
+  "{RED}探索期间检测到工作区变化，请检查 git status。{RESET}": {
+    "zh": "{RED}探索期间检测到工作区变化，请检查 git status。{RESET}",
+    "en": "{RED}Workspace changed during exploration. Check git status.{RESET}"
   },
   "[{v0} {kind}] ${cost:.4f}  cache read {v3}/{v4}  {v5}": {
     "zh": "[{v0} {kind}] ${cost:.4f}  缓存读取 {v3}/{v4}  {v5}",
     "en": "[{v0} {kind}] ${cost:.4f}  cache read {v3}/{v4}  {v5}"
-  },
-  "revert working tree (git checkout -- . && git clean -fd)?": {
-    "zh": "回滚工作树（git checkout -- . && git clean -fd）？",
-    "en": "revert working tree (git checkout -- . && git clean -fd)?"
-  },
-  "pin trunk to {v0} instead?": {
-    "zh": "改将 {v0} 固定为主干？",
-    "en": "pin trunk to {v0} instead?"
-  },
-  "rewind [both|code|conversation|cancel]": {
-    "zh": "回退方式 [both|code|conversation|cancel]",
-    "en": "rewind [both|code|conversation|cancel]"
   },
   "{RED}unknown command /{name}{RESET}": {
     "zh": "{RED}未知命令 /{name}{RESET}",
@@ -1210,10 +1150,6 @@
   "print the exact context the next turn would send, grafts included.": {
     "zh": "打印下一轮即将发送的上下文，包含嫁接内容。",
     "en": "Print the next context, including grafts."
-  },
-  "rewind code and/or conversation to a node; only agent-touched files are restored.": {
-    "zh": "回退代码或会话；仅恢复 agent 改动过的文件。",
-    "en": "Rewind code and/or conversation; only agent-touched files are restored."
   },
   "show the trunk; `kaipi trunk pin <id>` re-pins it.": {
     "zh": "显示主干；kaipi trunk pin <id> 将主干固定到节点。",
@@ -1470,5 +1406,169 @@
   "↑ 撤回最新排队消息": {
     "zh": "↑ 撤回最新排队消息",
     "en": "↑ Recall the most recently queued message"
+  },
+  "\n  {DIM}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{RESET}\n": {
+    "zh": "\n  {DIM}上下文按当前路径统计，压缩状态变化后使用估算值，待嫁接内容未计入。{RESET}\n",
+    "en": "\n  {DIM}Context follows the current path and is estimated after a summary change. Pending grafts are excluded.{RESET}\n"
+  },
+  "自动压缩上下文": {
+    "zh": "自动压缩上下文",
+    "en": "Auto-compact context"
+  },
+  "没有可压缩的新轮次": {
+    "zh": "没有可压缩的新轮次",
+    "en": "No new turns to compact"
+  },
+  "历史过长，无法生成摘要。请切换到更大窗口的模型": {
+    "zh": "历史过长，无法生成摘要。请切换到更大窗口的模型",
+    "en": "Too much history to summarize. Switch to a model with a larger context window."
+  },
+  "未获得更短的完整摘要，原上下文已保留": {
+    "zh": "未获得更短的完整摘要，原上下文已保留",
+    "en": "No shorter, complete summary received. Kept the original context."
+  },
+  "当前路径没有可撤销的压缩": {
+    "zh": "当前路径没有可撤销的压缩",
+    "en": "No active summary to undo on this path"
+  },
+  "自动压缩未生效 · {reason}": {
+    "zh": "自动压缩未生效 · {reason}",
+    "en": "Auto-compaction skipped · {reason}"
+  },
+  "本次请求已缩短工具输出，节点保留原始记录": {
+    "zh": "本次请求已缩短工具输出，节点保留原始记录",
+    "en": "Tool output shortened for this request. Full results kept in the node."
+  },
+  "正在压缩历史，按 Esc 停止…": {
+    "zh": "正在压缩历史，按 Esc 停止…",
+    "en": "Compacting history. Press Esc to stop…"
+  },
+  "压缩历史": {
+    "zh": "压缩历史",
+    "en": "Compacting"
+  },
+  "压缩已取消": {
+    "zh": "压缩已取消",
+    "en": "Compaction cancelled"
+  },
+  "上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型": {
+    "zh": "上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型",
+    "en": "Insufficient context space. Use /compact, shorten the input or switch to a larger window."
+  },
+  "当前路径已暂停压缩": {
+    "zh": "当前路径已暂停压缩",
+    "en": "Compaction paused on this path"
+  },
+  "未知的压缩操作": {
+    "zh": "未知的压缩操作",
+    "en": "Unknown compaction action"
+  },
+  "压缩当前路径的上下文或恢复原文": {
+    "zh": "压缩当前路径的上下文或恢复原文",
+    "en": "Compact this path or restore the original messages"
+  },
+  "上下文压缩": {
+    "zh": "上下文压缩",
+    "en": "Context compaction"
+  },
+  "当前用量": {
+    "zh": "当前用量",
+    "en": "Current usage"
+  },
+  "已节省约": {
+    "zh": "已节省约",
+    "en": "Est. savings"
+  },
+  "压缩当前上下文": {
+    "zh": "压缩当前上下文",
+    "en": "Compact current context"
+  },
+  "再次压缩": {
+    "zh": "再次压缩",
+    "en": "Compact again"
+  },
+  "撤销上一次压缩": {
+    "zh": "撤销上一次压缩",
+    "en": "Undo last compaction"
+  },
+  "恢复全部原文": {
+    "zh": "恢复全部原文",
+    "en": "Restore all original messages"
+  },
+  "重新启用压缩": {
+    "zh": "重新启用压缩",
+    "en": "Re-enable compaction"
+  },
+  "↑↓ 选择 · Enter 确认 · Esc 返回": {
+    "zh": "↑↓ 选择 · Enter 确认 · Esc 返回",
+    "en": "↑↓ Select · Enter Confirm · Esc Back"
+  },
+  "已压缩": {
+    "zh": "已压缩",
+    "en": "Compacted"
+  },
+  "历史已压缩，可在 /compact 中撤销": {
+    "zh": "历史已压缩，可在 /compact 中撤销",
+    "en": "History compacted. Open /compact to undo."
+  },
+  "已撤销上一次压缩": {
+    "zh": "已撤销上一次压缩",
+    "en": "Last compaction undone"
+  },
+  "已恢复全部原文，当前路径暂停自动压缩": {
+    "zh": "已恢复全部原文，当前路径暂停自动压缩",
+    "en": "Original messages restored. Auto-compaction paused on this path."
+  },
+  "已重新启用当前路径的压缩": {
+    "zh": "已重新启用当前路径的压缩",
+    "en": "Compaction re-enabled on this path"
+  },
+  "无法读取会话 {file}，原文件已保留": {
+    "zh": "无法读取会话 {file}，原文件已保留",
+    "en": "Cannot read session {file}. The original file has been preserved."
+  },
+  "没有可嫁接的其他节点": {
+    "zh": "没有可嫁接的其他节点",
+    "en": "No other nodes available to graft"
+  },
+  "已在当前路径或待嫁接列表中": {
+    "zh": "已在当前路径或待嫁接列表中",
+    "en": "Already on this path or queued for grafting"
+  },
+  "嫁接到下一条消息，当前位置不变": {
+    "zh": "嫁接到下一条消息，当前位置不变",
+    "en": "Graft into the next message without moving the cursor"
+  },
+  "会话树 · 选择嫁接来源": {
+    "zh": "会话树 · 选择嫁接来源",
+    "en": "Session tree · Choose a graft source"
+  },
+  "嫁接": {
+    "zh": "嫁接",
+    "en": "Graft"
+  },
+  "被限流": {
+    "zh": "被限流",
+    "en": "Rate limited"
+  },
+  "网络或服务暂时不可用": {
+    "zh": "网络或服务暂时不可用",
+    "en": "Network or service temporarily unavailable"
+  },
+  "{reason}，{delay:.0f} 秒后重试（第 {n}/{total} 次）": {
+    "zh": "{reason}，{delay:.0f} 秒后重试（第 {n}/{total} 次）",
+    "en": "{reason}. Retrying in {delay:.0f}s ({n}/{total})"
+  },
+  "模型回复中断，未执行未完成的命令": {
+    "zh": "模型回复中断，未执行未完成的命令",
+    "en": "Model stream interrupted. No partial commands were executed."
+  },
+  "模型返回了无效的工具调用": {
+    "zh": "模型返回了无效的工具调用",
+    "en": "The model returned an invalid tool call"
+  },
+  "模型返回了无效的消息": {
+    "zh": "模型返回了无效的消息",
+    "en": "The model returned an invalid message."
   }
 }

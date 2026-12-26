@@ -50,7 +50,6 @@ export function showInspector(id, deselect) {
     <div class="secondary-actions">
       <button data-node-action="detail">${icon('more')}完整内容</button>
       <button data-node-action="${archive}" ${canArchive ? '' : 'disabled'}>${icon('archive')}${uiText(archive === 'archive' ? '归档分支' : '恢复分支')}</button>
-      <button data-node-action="rewind" ${busy() ? 'disabled' : ''}>${icon('undo')}回退</button>
     </div>`;
   $('inspector-close').onclick = deselect;
 }
@@ -102,7 +101,6 @@ export async function nodeAction(action, id, closeTree) {
         () => mutate('archive', { id }, uiText('分支已归档，可开启「显示归档」找回。'))
       );
     else if (action === 'restore') await mutate('restore', { id }, uiText('分支已恢复。'));
-    else if (action === 'rewind') rewindDialog(id);
     else if (action === 'detail') {
       const detail = await inspectorRequest('node', id);
       if (!detail) return;
@@ -141,41 +139,6 @@ async function graftDialog(id) {
     $('cancel').onclick = closeDialog;
     bindDialogForm($('graft-form'), (data) =>
       mutate('graft', { id, depth: data.get('depth') }, uiText('发现已加入下一回合的上下文。'))
-    );
-  } catch (error) {
-    fail(error);
-  }
-}
-
-async function rewindDialog(id) {
-  try {
-    const detail = await inspectorRequest('node', id);
-    if (!detail) return;
-    showDialog(
-      uiText('回到这个节点'),
-      uiHtml`<p class="dialog-description">选择要回退的部分。代码回退只影响后续回合修改过的文件，同一文件中的手工修改也会被覆盖。</p><form id="rewind-form">${[
-        ['conversation', uiText('只回退对话'), uiText('切换上下文，不修改文件。'), detail.status !== 'live'],
-        ['code', uiText('只回退代码'), uiText('恢复文件，对话位置不变。'), !detail.has_snapshot],
-        [
-          'both',
-          uiText('对话与代码'),
-          uiText('从这个节点的对话和文件状态继续。'),
-          !detail.has_snapshot || detail.status !== 'live',
-        ],
-      ]
-        .map(
-          ([value, title, desc, disabled]) =>
-            `<label class="choice"><input type="radio" name="mode" value="${value}" ${value === (detail.status === 'live' ? 'conversation' : 'code') ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${title}<small>${desc}${disabled ? uiText(' 当前节点不可用。') : ''}</small></span></label>`
-        )
-        .join(
-          ''
-        )}<div class="path-list">${esc(detail.paths.length ? detail.paths.join('\n') : uiText('没有需要恢复的文件。'))}</div><div id="dialog-error" class="error-message" role="alert"></div><div class="dialog-footer"><button id="cancel" type="button" class="button">取消</button><button type="submit" class="button danger">确认回退</button></div></form>`
-    );
-    $('cancel').onclick = closeDialog;
-    const form = $('rewind-form');
-    form.querySelector('[type=submit]').disabled = !form.querySelector('input:enabled:checked');
-    bindDialogForm(form, (data) =>
-      mutate('rewind', { id, mode: data.get('mode') }, uiText('已回到选定状态。'))
     );
   } catch (error) {
     fail(error);

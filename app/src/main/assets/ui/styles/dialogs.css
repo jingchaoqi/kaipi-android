@@ -245,19 +245,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--accent-text);
 }
-.path-list {
-  border-radius: 8px;
-  padding: 12px;
-  font:
-    10px/1.9 ui-monospace,
-    monospace;
-  max-height: 150px;
-  overflow: auto;
-  white-space: pre-wrap;
-  background: var(--surface);
-  border-color: var(--line);
-  color: var(--muted);
-}
 .toast {
   position: fixed;
   bottom: 30px;

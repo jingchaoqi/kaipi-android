@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 assert hasattr(sys, "getandroidapilevel"), "This test must run on Android"
 import certifi
+import httpx
 import httpx2
 import anthropic
 
@@ -46,16 +47,17 @@ with tempfile.TemporaryDirectory() as directory:
     assert agent.run_bash("printf core-ok", cwd) == "core-ok"
     file = cwd / "sample.txt"
     file.write_text("before")
-    snapshot = guard.snapshot(cwd)
-    assert snapshot
+    before = guard.fingerprint(cwd)
+    assert before
     file.write_text("after")
-    guard.restore(cwd, snapshot, ["sample.txt"])
-    assert file.read_text() == "before"
+    after = guard.fingerprint(cwd)
+    assert after and after != before
+    assert file.read_text() == "after"
     session = Session(cwd, new=True)
     session.save()
     restored = Session(cwd)
     assert restored.log.path == session.log.path
-    print("PASS: shell, Git snapshot/restore, session persistence", flush=True)
+    print("PASS: shell, read-only Git change detection, session persistence", flush=True)
 
     requests = []
 
@@ -102,11 +104,12 @@ with tempfile.TemporaryDirectory() as directory:
         try:
             untrusted.complete("test", [{"role": "user", "content": "hello"}], [])
             raise AssertionError("An untrusted TLS certificate was accepted")
-        except anthropic.APIConnectionError as error:
+        except httpx.ConnectError as error:
+            assert isinstance(error.__cause__, anthropic.APIConnectionError)
             # httpcore2 suppresses the original ssl exception, but preserves its error code.
-            cause = error.__cause__
+            cause = error.__cause__.__cause__
             assert isinstance(cause, httpx2.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(cause)
-            print("PASS: invalid TLS certificate rejected; SDK wraps it as APIConnectionError", flush=True)
+            print("PASS: invalid TLS certificate rejected by the streaming client", flush=True)
         finally:
             untrusted.client.close()
 
@@ -116,7 +119,8 @@ with tempfile.TemporaryDirectory() as directory:
         trusted = providers.build("android-test/model", {"android-test": config})
         trusted.client = trusted.client.with_options(max_retries=0, timeout=10)
         try:
-            reply = trusted.complete("test", [{"role": "user", "content": "hello"}], [])
+            with patch("certifi.where", return_value=os.environ["SSL_CERT_FILE"]):
+                reply = trusted.complete("test", [{"role": "user", "content": "hello"}], [])
             assert any(block.get("text") == "ANDROID_TLS_OK" for block in reply.content)
             assert requests[-1][0] == "/anthropic/v1/messages"
             print("PASS: upstream Anthropic-compatible provider over verified HTTPS with streaming reply", flush=True)
@@ -137,8 +141,9 @@ with tempfile.TemporaryDirectory() as directory:
         app = Application(cwd, lambda event: None)
         app.session._provider = app.session._cheap = provider
         app.session.rename('Android GUI bridge test')
-        app.dispatch('turn', {'text':'verify the Android core adapter'})
-        app.worker.join(30)
+        with patch("certifi.where", return_value=os.environ["SSL_CERT_FILE"]):
+            app.dispatch('turn', {'text':'verify the Android core adapter'})
+            app.worker.join(30)
         snapshot = app.snapshot()
         assert not snapshot['busy'] and snapshot['leaf']
         assert snapshot['history'][-1]['content'][-1]['text'] == 'ANDROID_OK'

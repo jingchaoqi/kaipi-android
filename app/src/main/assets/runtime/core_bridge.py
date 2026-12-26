@@ -17,6 +17,7 @@ from typing import Any
 
 import attachment_views
 from kaipi import attachments, catalog, context, core, graph, providers, settings
+from kaipi.i18n import tr
 from kaipi.model import blocks, text_of
 from kaipi.store import Log, list_sessions
 
@@ -71,13 +72,23 @@ class Application:
         self.worker: threading.Thread | None = None
         self._summaries: dict[Path, tuple[tuple[int, ...], str, int]] = {}
         self.turn_error = ''
+        self._pending_note = ''
 
     def event(self, event: core.Event) -> None:
+        data = asdict(event)
         if event.kind == 'start':
             self.turn_error = ''
         if event.kind == 'error' or (event.kind == 'aborted' and event.text):
-            self.turn_error = event.text
-        data = asdict(event)
+            # The Android composer sends messages literally and has no slash commands.
+            if event.text.endswith(tr('上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型')):
+                data['text'] = '上下文空间不足。请缩短输入、从较早的节点继续，或切换到上下文窗口更大的模型。'
+            self.turn_error = data['text']
+        if event.kind == 'text_delta':
+            data['text'], self._pending_note = attachment_views.visible_delta(self._pending_note + event.text)
+            if not data['text']:
+                return
+        else:
+            self._pending_note = ''
         if event.kind == 'text':
             data['text'] = attachment_views.visible_reply(event.text)
             if not data['text']:
@@ -123,7 +134,7 @@ class Application:
                     if cached and cached[0] == revision:
                         _, name, turns = cached
                     else:
-                        state = Log(path).state
+                        state = Log.open(path).state
                         name, turns = core.session_title(state), len(state.nodes)
                     summaries[path] = (revision, name, turns)
                 except (OSError, ValueError, KeyError):
@@ -142,6 +153,7 @@ class Application:
                 row['answer'] = attachment_views.visible_reply(row['answer'])
             state, leaf = s.log.state, s.leaf
             data['name'] = core.session_title(state)
+            data['compacted'] = bool(s.checkpoints().active)
             data['history'] = [self.turn_view(n) for n in graph.lineage(state, leaf) if n.payload] if leaf else []
             latest = next(reversed(state.nodes.values()), None)
             data['latest_attempt'] = self.turn_view(latest) if latest else None
@@ -221,8 +233,7 @@ class Application:
             with s.lock:
                 node = s.log.state.nodes[s.resolve(str(body['id']))]
                 return {'id': node.id, 'input': context.user_input(node), 'content': transcript(node),
-                        'status': node.status, 'paths': core.rewind_paths(s.log.state, node.id),
-                        'has_snapshot': bool(node.tree), 'model': node.model,
+                        'status': node.status, 'model': node.model,
                         'usage': node.usage.model_dump()}
         if op == 'preview':
             return s.preview(str(body['id']), [])
@@ -258,8 +269,6 @@ class Application:
                 s.graft(str(body['id']), depth, [])
             elif op == 'unstage':
                 s.stage([e for e in s.pending if e.src_id != str(body['id'])])
-            elif op == 'rewind':
-                s.rewind(str(body['id']), str(body['mode']))
             elif op == 'provider.save':
                 name = str(body['provider'])
                 if name not in providers.BUILTIN:

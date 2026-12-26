@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,8 +15,11 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 from pydantic import BaseModel, Field
 
 from kaipi import agent, attachments, context, graph, guard, ledger, providers, summarize, titles
+from kaipi.compact import Window
+from kaipi.files import atomic_write
 from kaipi.i18n import tr
 from kaipi.model import (
+    CompactionChanged,
     Depth,
     GraftBlock,
     Node,
@@ -35,6 +37,7 @@ from kaipi.model import (
     new_id,
 )
 from kaipi.providers import Provider
+from kaipi.settings import auto_compact
 from kaipi.store import Log, State, fold, kaipi_dir, list_sessions, sessions_dir
 
 BASE_PROMPT = """You are kaipi, a coding agent working inside the user's repository.
@@ -173,17 +176,20 @@ class Session:
         existing = list_sessions(cwd)
         if new:
             for p in existing:
-                if not Log(p).state.nodes:
-                    p.unlink()
+                try:
+                    if Log.open(p).empty:
+                        p.unlink()
+                except (OSError, ValueError):
+                    continue  # Only clean up known-empty sessions.
             self.log = self._start(app_instructions or "")
         elif resume is not None:
-            self.log = Log(find_session(cwd, resume))
+            self.log = Log.open(find_session(cwd, resume))
         elif not existing:
             self.log = self._start(app_instructions or "")
         else:
             cur = self._cursor()
             path = sessions_dir(cwd) / (cur.session or existing[-1].name)
-            self.log = Log(path if path.exists() else existing[-1])
+            self.log = Log.open(path if path.exists() else existing[-1])
         if app_instructions is not None and app_instructions != self.log.state.app_instructions:
             raise ValueError(tr("会话指令已冻结，请新建会话以应用不同的应用层指令"))
         self._place()
@@ -212,7 +218,7 @@ class Session:
 
     def _switch(self, path: Path) -> None:
         """`/resume` inside a session: open another log in place."""
-        self.log = Log(path)
+        self.log = Log.open(path)
         self._place()
         self.dirty = False
         self.save()
@@ -248,15 +254,7 @@ class Session:
         with self.lock:
             kaipi_dir(self.cwd)
             cur = Cursor(session=self.log.path.name, leaf=self.leaf, pending=self.pending)
-            fd, temporary = tempfile.mkstemp(prefix=".cursor-", dir=self.cursor_path.parent)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    stream.write(cur.model_dump_json())
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, self.cursor_path)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            atomic_write(self.cursor_path, cur.model_dump_json(), sync=True)
 
     def _build(self, model: str) -> Provider:
         from kaipi.providers import ProviderConfig, build
@@ -394,27 +392,10 @@ class Session:
         return nid
 
     @idle_operation
-    def rewind(self, ref: str, mode: str) -> tuple[str, list[str]]:
-        nid = self.resolve(ref)
-        if mode not in ("both", "code", "conversation"):
-            raise ValueError(tr("mode must be both | code | conversation"))
-        if mode != "code" and self.log.state.nodes[nid].status != "live":
-            raise ValueError(
-                tr("{v0} is not live; restore it or rewind code only", v0=self.name(nid))
-            )
-        if mode != "code":
-            self._validate_pending(nid)
-        paths = rewind_code(self.log.state, self.cwd, nid) if mode != "conversation" else []
-        if mode != "code":
-            self.go(nid)
-        self.dirty = False
-        return nid, paths
-
-    @idle_operation
     def new(self) -> None:
         previous = self.log
         self._switch(self._start(previous.state.app_instructions).path)
-        if not previous.state.nodes:
+        if previous.empty:
             try:
                 previous.path.unlink(missing_ok=True)
             except OSError:
@@ -445,11 +426,6 @@ class Session:
             context.render_graft(self.log.state, edge, self.leaf)
         self.pending = resolved
         self.save()
-
-    @idle_operation
-    def reset(self) -> None:
-        guard.reset(self.cwd)
-        self.dirty = False
 
     @idle_operation
     def refresh_configuration(self) -> None:
@@ -571,6 +547,46 @@ class Session:
             raise
         return thread
 
+    def checkpoints(self) -> context.Checkpoints:
+        with self.lock:
+            return context.History(self.log.state, self.leaf).checkpoints
+
+    def compact(
+        self, action: str = "", *, stop: threading.Event | None = None
+    ) -> context.Checkpoints:
+        """Change only the active path. Only creating a new summary calls the provider."""
+        if action == "list":
+            return self.checkpoints()
+        self.claim(stop)
+        try:
+            leaf = self.leaf
+            if not leaf:
+                raise ValueError(tr("没有可压缩的新轮次"))
+            history = context.History(self.log.state, leaf)
+            current = history.checkpoints
+            if not action:
+                if not current.enabled:
+                    raise ValueError(tr("当前路径已暂停压缩"))
+                provider = self.provider
+                model = self.billing_model(provider)
+                capacity = self.pricing.price(model).context
+                window = Window(self.log, history, provider, model, capacity, self.stopping)
+                window.generate(leaf)
+            elif action == "undo":
+                if not current.active:
+                    raise ValueError(tr("当前路径没有可撤销的压缩"))
+                self.log.append(
+                    CompactionChanged(node_id=leaf, action=action, target=current.active)
+                )
+            elif action in ("on", "off"):
+                if current.enabled != (action == "on"):
+                    self.log.append(CompactionChanged(node_id=leaf, action=action))
+            else:
+                raise ValueError(tr("未知的压缩操作"))
+            return self.checkpoints()
+        finally:
+            self.idle.set()
+
     def inspect_context(self, placeholder: str) -> context.Context:
         with self.lock:
             st, leaf, pending = self.log.state, self.leaf, list(self.pending)
@@ -640,7 +656,7 @@ class Session:
             "model": model,
             "cwd": str(self.cwd),
             "window": price.context,
-            "burden": ledger.trunk_burden(st),
+            "burden": ledger.burden(st, self.leaf),
             "cost": ledger.total_cost(st, self.pricing),
             "saved": {k: {"tokens": t, "cost": c} for k, (t, c) in saved.items()},
         }
@@ -667,34 +683,13 @@ def session_title(st: State) -> str:
     return first.splitlines()[0][:40] if first else tr("(空对话)")
 
 
-def rewind_paths(state: State, node_id: str) -> list[str]:
-    """Files touched by every turn after node_id: the only files a code rewind restores."""
-    seq = state.nodes[node_id].seq
-    return sorted({p for n in state.nodes.values() if n.seq > seq for p in n.paths})
-
-
-def rewind_code(state: State, cwd: Path, node_id: str) -> list[str]:
-    """Restore the agent-touched files to their state when node_id ended (Claude-Code-style:
-    files the agent never touched are left alone). The pre-rewind tree is pinned at
-    refs/kaipi/undo so the step itself can be undone with git."""
-    n = state.nodes[node_id]
-    if not n.tree:
-        raise ValueError(tr("{v0} has no snapshot (not a git repo?)", v0=state.label(node_id)))
-    paths = rewind_paths(state, node_id)
-    cur = guard.snapshot(cwd)
-    if cur:
-        guard.keep(cwd, "undo", cur)
-    guard.restore(cwd, n.tree, paths)
-    return paths
-
-
 def _run_input(
     s: Session,
     text: str,
     emit: Emit,
     *,
     explore: bool = False,
-    stop: threading.Event | None = None,
+    stop: threading.Event,
     retry: Node | None = None,
 ) -> tuple[str, bool]:
     """Run one turn under the cursor. Returns (node id, working tree dirtied).
@@ -729,17 +724,29 @@ def _run_input(
         use: list[ReferenceEdge] = []
         frozen = retry.grafts if retry and (retry.grafts or not edges) else None
         for edge in edges:
+            if stop.is_set():
+                raise InterruptedError
             if frozen is None and edge.depth == "leaf+summary":
                 try:
                     cheap = s.cheap
+                    model = s.billing_model(cheap)
                     summarize.ensure_summary(
-                        s.log, cheap, edge.src_id, leaf, model_spec=s.billing_model(cheap)
+                        s.log,
+                        cheap,
+                        edge.src_id,
+                        leaf,
+                        model_spec=model,
+                        window=s.pricing.price(model).context,
+                        stop=stop,
                     )
                 except Exception as err:  # noqa: BLE001 - a summary is optional
+                    if stop.is_set():
+                        raise InterruptedError from None
                     edge = edge.model_copy(update={"depth": "leaf"})
                     emit(Event("summary_failed", providers.redact(str(err)), edge.src_id))
             use.append(edge)
         provider = s.provider
+        model = s.billing_model(provider)
         nid = agent.run_turn(
             s.log,
             provider,
@@ -752,7 +759,9 @@ def _run_input(
             stop=stop,
             request=request,
             grafts=frozen,
-            model_spec=s.billing_model(provider),
+            model_spec=model,
+            window=s.pricing.price(model).context,
+            auto_compact=auto_compact(),
         )
     except (Exception, KeyboardInterrupt) as err:
         with s.lock:
@@ -765,27 +774,21 @@ def _run_input(
                 )
                 dead = s.log.state.nodes[nid]
             if dead.status != "aborted":
-                s.log.append(
-                    NodeAborted(
-                        id=dead.id, payload=[request.input], usage=Usage(), guard_dirty=s.dirty
-                    )
-                )
+                s.log.append(NodeAborted(id=dead.id, payload=[request.input], usage=Usage()))
                 dead = s.log.state.nodes[dead.id]
             s.leaf, s.pending, s.dirty = dead.parent_id, list(request.edges), dead.guard_dirty
+        if isinstance(err, KeyboardInterrupt) or stop.is_set():
+            err = agent.Interrupted(dead.id, dead.usage)
         emit(
             Event(
                 "aborted",
-                ""
-                if isinstance(err, (agent.Interrupted, KeyboardInterrupt))
-                else providers.redact(str(err)),
+                "" if isinstance(err, agent.Interrupted) else providers.redact(str(err)),
                 node_id=dead.id,
                 retryable=True,
             )
         )
         if isinstance(err, (agent.Interrupted, agent.Failed)):
-            raise
-        if isinstance(err, KeyboardInterrupt):
-            raise agent.Interrupted(dead.id, dead.usage) from None
+            raise err from None
         raise agent.Failed(
             providers.redact(f"{type(err).__name__}: {err}").split("\n")[0][:300]
         ) from None
@@ -799,12 +802,14 @@ def _run_input(
         and sum(node.completed for node in s.log.state.nodes.values()) == 1
         and not s.log.state.name
         and not s.log.state.titles
-        and not (stop and stop.is_set())
+        and not stop.is_set()
     ):
         try:
             hook("phase", "生成标题")
             cheap = s.cheap
-            s.log.append(titles.generate(str(text), cheap, model_spec=s.billing_model(cheap)))
+            s.log.append(
+                titles.generate(str(text), cheap, model_spec=s.billing_model(cheap), stop=stop)
+            )
         except Exception:  # noqa: BLE001 - optional metadata must never fail a completed turn
             pass
     emit(Event("completed", node_id=nid, exploration=exploration))

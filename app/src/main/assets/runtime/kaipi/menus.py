@@ -56,22 +56,26 @@ def _run(
     app.run()
 
 
+def cancel(event: KeyPressEvent) -> None:
+    """Cancel the whole configuration prompt, including any enclosing menu."""
+    event.app.exit(exception=KeyboardInterrupt())
+
+
 def select(title: str, rows: Sequence[tuple[T, AnyFormattedText]], current: T, hint: str) -> T:
     """Enter accepts the highlighted row. Cancellation unwinds the enclosing prompt."""
     choices = _choices(rows, current)
+    choices.show_scrollbar = len(rows) > MAX_ROWS
     keys = KeyBindings()
 
     @keys.add("enter", eager=True)
     def accept(event: KeyPressEvent) -> None:
         event.app.exit()
 
-    @keys.add("escape", eager=True)
-    @keys.add("c-c")
-    @keys.add("c-d")
-    def cancel(event: KeyPressEvent) -> None:
-        event.app.exit(exception=KeyboardInterrupt())
+    keys.add("escape", eager=True)(cancel)
+    keys.add("c-c")(cancel)
+    keys.add("c-d")(cancel)
 
-    _run(title, choices, keys, hint)
+    _run(title, choices, keys, hint, max_rows=min(len(rows), MAX_ROWS))
     return choices.current_value
 
 

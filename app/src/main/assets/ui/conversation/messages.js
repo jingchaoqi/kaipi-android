@@ -208,8 +208,17 @@ export function renderLive() {
   const label = live.phase || uiText('正在思考…');
   if (phase.textContent !== label) phase.textContent = label;
   const body = article.querySelector('.live-content');
+  article.querySelector('.soft-label').hidden = !!(live.partial || live.content.length);
   while (liveRow.rendered < live.content.length) {
     const part = live.content[liveRow.rendered++];
+    // A stream becomes one or more final blocks. Reuse the preview when it matches.
+    if (liveRow.preview) {
+      const same = part.kind === 'text' && part.text === liveRow.partial;
+      if (!same) liveRow.preview.remove();
+      liveRow.preview = null;
+      liveRow.partial = '';
+      if (same) continue;
+    }
     if (part.kind === 'out') {
       const output = body.lastElementChild?.querySelector('pre');
       if (output && body.lastElementChild.matches('.tool'))
@@ -218,6 +227,16 @@ export function renderLive() {
       body.insertAdjacentHTML('beforeend', contentHTML([part], true));
       if (part.kind === 'text') decorateCode(body.lastElementChild);
     }
+  }
+  if (live.partial && live.partial !== liveRow.partial) {
+    if (!liveRow.preview) {
+      liveRow.preview = document.createElement('div');
+      liveRow.preview.className = 'markdown';
+      body.append(liveRow.preview);
+    }
+    liveRow.partial = live.partial;
+    liveRow.preview.innerHTML = markdown(live.partial);
+    decorateCode(liveRow.preview);
   }
   if (follow) scrollBottom(false);
 }

@@ -42,12 +42,14 @@ try {
   }
   await page.click('[data-node-action="go"]');
   await page.waitForFunction(()=>document.getElementById('cursor-chip').textContent.includes('N3'));
+  assert.equal(await page.textContent('#context-size'), '当前上下文 2.1k tokens');
   assert.equal(await page.locator('.turn').count(),3);
   assert.ok((await page.locator('.turn').last().innerText()).includes('卡片'));
   await page.click('#tree-toggle');
   await page.locator('.tree-node').filter({hasText:'N5'}).click();
   await page.click('[data-node-action="go"]');
   await page.waitForFunction(()=>document.getElementById('cursor-chip').textContent.includes('N5'));
+  assert.equal(await page.textContent('#context-size'), '当前上下文 2.5k tokens');
   await page.click('#tree-toggle');
   await page.locator('.tree-node').filter({hasText:'N3'}).click();
   await page.click('[data-node-action="graft"]');

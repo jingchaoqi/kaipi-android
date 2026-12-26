@@ -78,7 +78,7 @@ function checkLayout(view) {
     }
     const inspector = element('#inspector');
     inspector.scrollTop = inspector.scrollHeight;
-    for (const action of ['detail', 'archive', 'rewind']) target(`[data-node-action="${action}"]`);
+    for (const action of ['detail', 'archive']) target(`[data-node-action="${action}"]`);
     row('.node-actions button:first-child', '.node-actions button:nth-child(2)', 6);
     const gap = rect('.node-actions button:nth-child(3)').top - rect('.node-actions button:first-child').bottom;
     check(gap >= 6, `node action rows too close: ${gap}`);
