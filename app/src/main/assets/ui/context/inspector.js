@@ -20,6 +20,7 @@ export function showInspector(id, deselect) {
       ? uiText(id === state.trunk ? '主干' : '探索节点')
       : uiText(n.status === 'archived' ? '已归档' : '不进入上下文');
   const disabled = n.status !== 'live' || busy() ? 'disabled' : '';
+  const staged = state.pending.some((edge) => edge.src_id === id);
   const canArchive = !busy() && ['live', 'archived'].includes(n.status);
   const archive = n.status === 'archived' ? 'restore' : 'archive';
   const retry =
@@ -44,7 +45,7 @@ export function showInspector(id, deselect) {
       ${retry}
       <button class="primary" data-node-action="go" ${disabled}>${icon('chat')}从这里继续</button>
       <button data-node-action="explore" ${disabled}>${icon('branch')}从这里探索</button>
-      <button data-node-action="graft" ${disabled}>${icon('graft')}嫁接到当前上下文</button>
+      <button data-node-action="graft" ${staged ? 'disabled' : disabled}>${icon('graft')}${uiText(staged ? '已加入待嫁接列表' : '嫁接到当前上下文')}</button>
       <button data-node-action="pin" ${disabled}>${icon('pin')}设为主干</button>
     </div>
     <div class="secondary-actions">

@@ -75,6 +75,7 @@ try {
 
   await page.fill('#draft','retry-tool 模拟工具之后的连接失败');await page.click('#send');
   await page.waitForSelector('.retry-panel');await settled();
+  assert.match(await page.textContent('.retry-panel'), /重试前请检查工作区/);
   const before=retries.length;
   await page.click('.retry-button');await page.waitForSelector('#confirm');
   assert.ok((await page.textContent('.dialog-description')).includes('文件改动不会自动撤销'));

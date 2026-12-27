@@ -107,8 +107,8 @@ export async function checkDestinations(page, hold) {
   assert.equal(await page.inputValue('#draft'), '草稿 A');
   await deliver(first, 'files', [{ name: 'A.txt', data: 'QQ==' }]);
   assert.equal(await page.locator('.attachment-chip').count(), 0);
-  // Core may reopen the trunk when resuming. It owns cursor restoration.
-  assert.equal((await cursor(page)).latest, branch.latest);
+  assert.deepEqual(await cursor(page), branch);
+  assert.match(await page.textContent('#cursor-chip'), /探索分支/);
   await page.click('#sidebar-toggle');
   await page.click('[data-session="' + root.session + '"]');
   await page.waitForSelector('#sidebar-toggle[aria-expanded=false]');

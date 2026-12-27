@@ -81,7 +81,10 @@ class RuntimePackageTest(unittest.TestCase):
 
     def test_native_modules_match_interpreter_abi(self):
         for abi, arch in [("arm64-v8a", "aarch64"), ("x86_64", "x86_64")]:
-            prefix = f"assets/runtime-abi/{abi}/python/lib/python3.13/site-packages/"
+            stdlib = f"assets/runtime-abi/{abi}/python/lib/python3.13/"
+            # Core acquires a workspace writer lock before creating a session.
+            self.assertIn(stdlib + f"lib-dynload/fcntl.cpython-313-{arch}-linux-android.so", self.names)
+            prefix = stdlib + "site-packages/"
             for package in ["pydantic_core", "jiter"]:
                 modules = [n for n in self.names if n.startswith(prefix + package + "/") and n.endswith(".so")]
                 self.assertEqual(len(modules), 1, modules)

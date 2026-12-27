@@ -50,9 +50,9 @@ function question(text) {
 }
 
 function unfinishedHTML(attempt) {
-  const note = state.retryable
-    ? '可以从原始问题重新运行，旧尝试保留在树中。'
-    : '当前状态无法重试，可在树中查看此轮。';
+  let note = '可以从原始问题重新运行，旧尝试保留在树中。';
+  if (!state.retryable) note = '当前状态无法重试，可在树中查看此轮。';
+  else if (attempt.command_started) note = '本轮已开始执行命令。重试前请检查工作区，避免重复操作。';
   const attachment = attempt.attachments
     ? `<span class="retry-attachment">${icon('paperclip')}${uiText('原附件会一并恢复。')}</span>`
     : '';
