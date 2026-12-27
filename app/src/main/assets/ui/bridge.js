@@ -14,18 +14,20 @@ export function disconnect(text) {
   pendingRequests.clear();
 }
 
-export function request(op, body = {}) {
+export function request(op, body = {}, expected) {
   if (!connected) return Promise.reject(new Error(uiText('本地引擎尚未连接，请稍候或重新连接。')));
   const id = String(++requestId);
   return new Promise((resolve, reject) => {
     const timeout = op.startsWith('catalog.') ? 25000 : 30000;
     const timer = setTimeout(() => {
       pendingRequests.delete(id);
-      reject(new Error(uiText('操作等待超时，请重新连接后检查状态。')));
+      const error = new Error(uiText('操作等待超时，请重新连接后检查状态。'));
+      error.timedOut = true;
+      reject(error);
     }, timeout);
     pendingRequests.set(id, { resolve, reject, timer });
     try {
-      Native.request(JSON.stringify({ id, op, body }));
+      Native.request(JSON.stringify({ id, op, body, expected }));
     } catch (error) {
       pendingRequests.delete(id);
       clearTimeout(timer);

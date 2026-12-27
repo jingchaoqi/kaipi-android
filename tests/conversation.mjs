@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
+import { checkDestinations, checkStreaming, checkModelSelection } from './conversation-checks.mjs';
 
 const server = spawn(
   process.env.KAIPI_TEST_PYTHON || 'python3',
@@ -168,19 +169,22 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.fill('#draft', '这张图片里有什么？');
   await page.evaluate(() => {
-    Native.pickFile = () => kaipi.receive({ event: 'filesLoading', data: 1 });
+    Native.pickFile = (id) => {
+      window.pickId = id;
+      kaipi.receive({ event: 'filesLoading', data: { id, value: 1 } });
+    };
   });
   await page.click('#attach');
   assert.ok(await page.isVisible('.attachment-chip.preparing'));
   assert.ok(await page.isDisabled('#send'));
-  await page.evaluate(() => kaipi.receive({ event: 'fileError', data: '附件读取失败' }));
+  await page.evaluate(() => kaipi.receive({ event: 'fileError', data: { id: window.pickId, value: '附件读取失败' } }));
   assert.equal(await page.locator('.attachment-chip').count(), 0);
   assert.equal(await page.inputValue('#draft'), '这张图片里有什么？');
   assert.ok(await page.isEnabled('#send'));
   const validated = await hold('attachments');
   await page.click('#attach');
   await page.evaluate((data) => kaipi.receive({
-    event: 'files', data: [{ name: '照片.png', data }],
+    event: 'files', data: { id: window.pickId, value: [{ name: '照片.png', data }] },
   }), png);
   assert.equal(await page.textContent('.attachment-chip.preparing'), '照片.png');
   assert.ok(await page.isDisabled('#send'));
@@ -316,9 +320,17 @@ try {
   assert.deepEqual(await page.locator('.live-content .tool').evaluateAll((items) => items.map((el) => el.open)),
     [false, true, false]);
   assert.ok(await page.evaluate(() => window.originalRow === document.querySelector('.turn')));
+  await page.setViewportSize({ width: 1080, height: 810 });
+  await page.reload();
+  await ready();
+  await checkDestinations(page, hold);
+  await checkStreaming(page);
+  await page.reload();
+  await ready();
+  await checkModelSelection(page);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: drafts and attachments, response ordering, panel and dialog lifecycle, keyboard layout, incremental rendering.'
+    'PASS: drafts, attachments, session and branch changes, response ordering, dialogs, keyboard, streaming and model selection.'
   );
 } finally {
   await browser?.close();

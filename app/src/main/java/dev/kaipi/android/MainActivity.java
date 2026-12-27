@@ -18,6 +18,8 @@ public final class MainActivity extends Activity {
     private volatile LocalCore core;
     private boolean destroyed, visible, screenAwake, menuGesture;
     private int generation;
+    private String pickerId;
+    private int pickerGeneration;
     private String workspace;
     private SharedPreferences prefs;
     private AppUpdates updates;
@@ -162,10 +164,21 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void copy(String text) {
             ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("kaipi", text));
         }
-        @JavascriptInterface public void pickFile() { runOnUiThread(() -> {
+        @JavascriptInterface public void pickFile(String id) { runOnUiThread(() -> {
+            if (destroyed) return;
+            if (pickerId != null) {
+                fileEvent(generation, id, "fileError", "正在处理附件…");
+                return;
+            }
+            pickerId = id;
+            pickerGeneration = generation;
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            startActivityForResult(intent, 10);
+            try { startActivityForResult(intent, 10); }
+            catch (ActivityNotFoundException | SecurityException error) {
+                pickerId = null;
+                fileEvent(pickerGeneration, id, "fileError", "无法打开文件选择器。");
+            }
         }); }
         @JavascriptInterface public void workspaces() { runOnUiThread(() -> {
             JSONArray result = new JSONArray();
@@ -189,19 +202,33 @@ public final class MainActivity extends Activity {
         if (request == AppUpdates.STORAGE_PERMISSION) updates.storageResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         if (request == WorkspaceFiles.STORAGE_PERMISSION) workspaceFiles.permissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
     }
+    private void fileEvent(int selected, String id, String event, Object value) {
+        try {
+            JSONObject data = new JSONObject().put("id", id).put("value", value);
+            deliver(new JSONObject().put("event", event).put("data", data).toString(), selected);
+        } catch (JSONException error) { throw new IllegalStateException(error); }
+    }
     @Override protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
-        if (request != 10 || result != RESULT_OK || intent == null) return;
+        if (request != 10 || pickerId == null) return;
+        // A second picker can start while the first document is still being read.
+        String id = pickerId;
+        int selected = pickerGeneration;
+        pickerId = null;
+        if (destroyed || selected != generation) return;
+        if (result != RESULT_OK || intent == null) {
+            fileEvent(selected, id, "files", new JSONArray());
+            return;
+        }
         List<Uri> uris = new ArrayList<>();
         if (intent.getClipData() != null) {
-            if (intent.getClipData().getItemCount() > 8) { platformEvent("fileError", "每条消息最多添加 8 个附件。"); return; }
+            if (intent.getClipData().getItemCount() > 8) { fileEvent(selected, id, "fileError", "每条消息最多添加 8 个附件。"); return; }
             for (int i = 0; i < intent.getClipData().getItemCount(); i++) uris.add(intent.getClipData().getItemAt(i).getUri());
         }
         else if (intent.getData() != null) uris.add(intent.getData());
-        if (uris.isEmpty()) return;
+        if (uris.isEmpty()) { fileEvent(selected, id, "files", new JSONArray()); return; }
         // Give feedback before a slow document provider starts streaming bytes.
-        platformEvent("filesLoading", uris.size());
-        int selected = generation;
+        fileEvent(selected, id, "filesLoading", uris.size());
         files.execute(() -> {
             JSONArray resultFiles = new JSONArray();
             try {
@@ -224,9 +251,8 @@ public final class MainActivity extends Activity {
                     }
                 }
                 // Encode large payloads off the UI thread, so the pending chips can paint.
-                String json = new JSONObject().put("event", "files").put("data", resultFiles).toString();
-                deliver(json, selected);
-            } catch (Exception error) { runOnUiThread(() -> { if (!destroyed && generation == selected) platformEvent("fileError", "无法读取附件，或文件超过大小限制。"); }); }
+                fileEvent(selected, id, "files", resultFiles);
+            } catch (Exception error) { fileEvent(selected, id, "fileError", "无法读取附件，或文件超过大小限制。"); }
         });
     }
     @Override public void onBackPressed() {

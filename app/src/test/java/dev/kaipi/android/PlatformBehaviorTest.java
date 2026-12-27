@@ -54,6 +54,50 @@ public class PlatformBehaviorTest {
         for (AppUpdates manager : managers) manager.close();
         if (controller != null) controller.pause().stop().destroy();
     }
+    private JSONObject pickerEvent(MainActivity activity, String event, String id) throws Exception {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        String js = Shadows.shadowOf((android.webkit.WebView) field(activity, "web")).getLastEvaluatedJavascript();
+        String payload = (String) new JSONTokener(js.substring("window.kaipi.receive(".length())).nextValue();
+        JSONObject message = new JSONObject(payload);
+        assertEquals(event, message.getString("event"));
+        JSONObject data = message.getJSONObject("data");
+        assertEquals(id, data.getString("id"));
+        return data;
+    }
+    @Test public void attachmentReadKeepsItsOriginalIdAcrossAnotherPickerAndCancellation() throws Exception {
+        ActivityController<MainActivity> app = Robolectric.buildActivity(MainActivity.class).setup();
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            MainActivity activity = app.get();
+            MainActivity.Bridge bridge = activity.new Bridge();
+            ExecutorService reader = (ExecutorService) field(activity, "files");
+            reader.submit(() -> release.await(10, TimeUnit.SECONDS));
+            Uri uri = Uri.parse("content://fixture/first.txt");
+            Shadows.shadowOf(activity.getContentResolver()).registerInputStreamSupplier(uri,
+                    () -> new ByteArrayInputStream(new byte[]{65}));
+            bridge.pickFile("first");
+            activity.onActivityResult(10, Activity.RESULT_OK, new Intent().setData(uri));
+            assertEquals(1, pickerEvent(activity, "filesLoading", "first").getInt("value"));
+            bridge.pickFile("second");
+            activity.onActivityResult(10, Activity.RESULT_CANCELED, null);
+            assertEquals(0, pickerEvent(activity, "files", "second").getJSONArray("value").length());
+            release.countDown();
+            reader.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            JSONArray files = pickerEvent(activity, "files", "first").getJSONArray("value");
+            assertEquals("QQ==", files.getJSONObject(0).getString("data"));
+
+            bridge.pickFile("third");
+            ClipData clips = ClipData.newRawUri("too many", uri);
+            for (int i = 1; i < 9; i++) clips.addItem(new ClipData.Item(uri));
+            Intent result = new Intent();
+            result.setClipData(clips);
+            activity.onActivityResult(10, Activity.RESULT_OK, result);
+            assertTrue(pickerEvent(activity, "fileError", "third").getString("value").contains("8"));
+        } finally {
+            release.countDown();
+            app.pause().stop().destroy();
+        }
+    }
     @Test public void repeatedRequestsAndActivityRecreationReuseTheDownload() throws Exception {
         List<JSONObject> events = new CopyOnWriteArrayList<>(); AppUpdates manager = updater(events);
         manager.install("123"); idle(manager);

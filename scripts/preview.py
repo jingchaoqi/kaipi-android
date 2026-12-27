@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised() or self.headers.get('Content-Type')!='application/json':return self.json({'error':'Forbidden'},403)
         body=json.loads(self.rfile.read(min(int(self.headers.get('Content-Length',0)),56*1024*1024)))
         try:
-            with gate: result=app.dispatch(body['op'],body.get('body',{}))
+            with gate: result=app.dispatch(body['op'],body.get('body',{}),body.get('expected'))
             self.json({'id':body.get('id'),'result':result})
         except Exception as error:self.json({'id':body.get('id'),'error':str(error)})
     def do_GET(self):
@@ -142,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             content=('''window.Native={
 ready(){const e=new EventSource('/events?t=TOKEN');e.onmessage=x=>kaipi.receive(x.data);e.onopen=async()=>{const r=await fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json','X-Preview-Token':'TOKEN'},body:JSON.stringify({op:'state'})});const m=await r.json();setTimeout(()=>kaipi.receive({event:'ready',protocol:1,data:m.result}),DELAY);};},
 async request(json){const r=await fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json','X-Preview-Token':'TOKEN'},body:json});kaipi.receive(await r.json());},
-retry(){location.reload()},copy(text){navigator.clipboard.writeText(text)},pickFile(){document.getElementById('file-input').click()},workspaces(){kaipi.receive({event:'workspaces',data:[{id:'preview',name:'开发预览'}]})}
+retry(){location.reload()},copy(text){navigator.clipboard.writeText(text)},workspaces(){kaipi.receive({event:'workspaces',data:[{id:'preview',name:'开发预览'}]})}
 };'''.replace('TOKEN',token).replace('DELAY',str(int(args.delay_ready*1000)))).encode();mime='application/javascript'
         else:
             relative='index.html' if path=='/' else path.lstrip('/')

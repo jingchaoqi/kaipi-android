@@ -37,7 +37,11 @@ try {
  assert.equal(await page.inputValue('#provider-url'),'https://api.anthropic.com');
  const skipBounds=await page.locator('#provider-skip').boundingBox(); assert.ok(skipBounds.y+skipBounds.height<=844);
  assert.equal(await page.locator('select').count(),0);
+ await page.click('#provider-save');
+ assert.equal(await page.textContent('#provider-error'),'Enter an API key');
+ assert.equal(await page.getAttribute('#provider-key','aria-invalid'),'true');
  await page.fill('#provider-key','draft-key');
+ assert.equal(await page.textContent('#provider-error'),'');
  await page.click('#provider-select');
  await page.click('[data-provider=openai]');
  assert.equal(await page.inputValue('#provider-models'), 'gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol');
@@ -70,7 +74,9 @@ try {
  await page.fill('#provider-url','not a url');await page.fill('#provider-key','test-key');await page.fill('#provider-models','demo-model');
  await page.click('#provider-save');await page.waitForFunction(()=>document.getElementById('provider-error').textContent.length>0);
  assert.equal(await page.locator('#provider-form').getAttribute('novalidate'),'');
- await page.fill('#provider-url','https://example.invalid/v1');await page.click('#provider-save');
+ await page.fill('#provider-url','https://example.invalid/v1');await page.fill('#provider-key','   ');
+ await page.click('#provider-save');await page.waitForFunction(()=>document.getElementById('provider-error').textContent.includes('API key'));
+ await page.fill('#provider-key','test-key');await page.click('#provider-save');
  await page.waitForFunction(()=>document.getElementById('overlay').hidden);
  assert.equal(await page.locator('#provider-reminder').isHidden(),true);
  await page.click('#sidebar-toggle');await page.click('#workspace');

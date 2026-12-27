@@ -60,6 +60,7 @@ final class LocalCore implements AutoCloseable {
             while ((line = in.readLine()) != null && !closed) {
                 JSONObject message = new JSONObject(line); // stdout is a private data protocol.
                 String event = message.optString("event");
+                boolean wasRunning = activity.isRunning();
                 if ("turn".equals(event)) {
                     String kind = message.getJSONObject("data").optString("kind");
                     if ("start".equals(kind)) activity.started();
@@ -72,7 +73,8 @@ final class LocalCore implements AutoCloseable {
                     activity.response(message.optString("id"), result != null && result.optBoolean("accepted"));
                     if ("reconnect".equals(message.optString("id")) && result != null) activity.settled(result.optBoolean("busy"));
                 }
-                listener.activityChanged();
+                // Streaming deltas don't change screen or workspace activity.
+                if (activity.isRunning() != wasRunning) listener.activityChanged();
                 listener.message(line);
             }
             int exit = child.waitFor();

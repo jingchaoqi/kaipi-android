@@ -44,6 +44,8 @@ class BridgeTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.cwd / 'config'), 'XDG_CACHE_HOME': str(self.cwd / 'cache')})
         self.env.start()
         subprocess.run(['git', 'init', '-q', self.cwd], check=True)
+        providers.save_auth('ollama', models=['fixture'])
+        providers.use_model('ollama', 'fixture')
         self.events = queue.Queue()
         self.app = Application(self.cwd, self.events.put)
         self.app.session._provider = self.app.session._cheap = Echo()
@@ -299,11 +301,16 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(latest,self.app.snapshot()['latest_attempt']['id'])
 
     def test_retry_survives_reload_after_preparation_failure(self):
+        # Simulate a prior failure inside Core. The UI now rejects an invalid model before starting.
         providers.use_model('missing-provider','missing-model')
         self.app.session._provider = None
-        state = self.turn('NEW ORIGINAL QUESTION')
+        self.app.start_turn('NEW ORIGINAL QUESTION')
+        self.app.worker.join(10)
+        state = self.app.snapshot()
         self.assertEqual('NEW ORIGINAL QUESTION',state['latest_attempt']['input'])
         self.assertEqual('aborted',state['latest_attempt']['status'])
+        providers.use_model('ollama', 'fixture')
+        self.events = queue.Queue()
         self.app = Application(self.cwd,self.events.put)
         self.app.session._provider = self.app.session._cheap = Echo()
         self.assertTrue(self.app.snapshot()['retryable'])
@@ -445,13 +452,158 @@ class BridgeTests(unittest.TestCase):
         while not self.events.empty(): events.append(self.events.get())
         self.assertTrue(any(e.get('data', {}).get('kind') == 'aborted' and 'endpoint failed' in e['data']['text'] for e in events))
     def test_configuration_never_returns_credentials(self):
+        providers.remove_auth('ollama')
         state = self.app.dispatch('provider.save', {'provider':'openai','url':'https://example.com/v1','key':'synthetic-test-secret','models':'first, second'})
         config = self.app.dispatch('configuration', {})
         self.assertNotIn('synthetic-test-secret', json.dumps(config))
         self.assertTrue(state['configured'])
+        self.assertEqual(state['active'], 'openai/first')
         self.app.dispatch('model', {'provider':'openai','model':'second'})
         self.assertEqual('openai/second', providers.active_model())
         with self.assertRaises(ValueError): self.app.dispatch('model', {'provider':'openai','model':'missing'})
+
+    def test_key_validation_is_local_and_does_not_silently_normalize_credentials(self):
+        before = providers.auth_file().read_bytes()
+        fields = {'provider': 'deepseek', 'models': 'A'}
+        with patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access')):
+            for key in ('', ' ', ' fixture', 'fixture ', 'fix ture', '"fixture"', "'fixture'",
+                        '“fixture”', 'fix\\ture', 'fix\tture', 'fixture\n', '\rfixture', 'fix\x00ture',
+                        'fix\x7fture', 'fix\u00a0ture', 'fix\u200bture', 'Bearer fixture'):
+                with self.subTest(key=repr(key)):
+                    with self.assertRaises(ValueError) as error:
+                        self.app.dispatch('provider.save', {**fields, 'key': key})
+                    self.assertNotIn('fixture', str(error.exception))
+                    self.assertEqual(before, providers.auth_file().read_bytes())
+            token = 'fixture-v1.A_B+/:=='
+            self.app.dispatch('provider.save', {**fields, 'key': token})
+            self.assertEqual(token, providers.auth()['providers']['deepseek']['api_key'])
+            self.assertNotIn(token, json.dumps(self.app.configuration()))
+            self.assertTrue(self.app.dispatch('provider.save', {'provider':'ollama', 'models':'fixture'})['configured'])
+
+    def test_invalid_provider_input_never_overwrites_working_configuration(self):
+        self.app.dispatch('provider.save', {'provider': 'deepseek', 'key': 'fixture-secret', 'models': 'A,B'})
+        self.app.dispatch('model', {'provider': 'deepseek', 'model': 'A'})
+        before = providers.auth_file().read_bytes()
+        for fields in [
+            {'key': '"fixture-secret"'}, {'key': 'bad\\key'}, {'key': 'a\x00b'}, {'key': '  '},
+            {'url': 'https://example.invalid/"'}, {'models': 'A, "B"'}, {'models': 'A\\B'}, {'key': None},
+        ]:
+            with self.subTest(fields=list(fields)):
+                with self.assertRaises(ValueError) as error:
+                    self.app.dispatch('provider.save', {'provider': 'deepseek', 'models': 'A,B', **fields})
+                self.assertNotIn('fixture-secret', str(error.exception))
+                self.assertEqual(before, providers.auth_file().read_bytes())
+        with self.assertRaises(ValueError):
+            self.app.dispatch('catalog.save', {'provider': 'deepseek', 'models': ['bad"'], 'prices': {}})
+        with self.assertRaises(ValueError):
+            self.app.dispatch('provider.save', {'provider': 'openai', 'key': '  ', 'models': 'custom'})
+        self.assertEqual(before, providers.auth_file().read_bytes())
+        self.app.dispatch('provider.save', {'provider': 'deepseek', 'key': '', 'models': 'A B'})
+        self.assertEqual(providers.auth()['providers']['deepseek']['api_key'], 'fixture-secret')
+        restarted = Application(self.cwd, self.events.put)
+        self.assertEqual(restarted.snapshot()['active'], 'deepseek/A')
+        self.assertNotIn('fixture-secret', json.dumps(restarted.configuration()))
+
+    def test_malformed_saved_key_cannot_be_reused_or_selected(self):
+        providers.save_auth('deepseek', api_key='bad key', models=['A'])
+        providers.use_model('deepseek', 'A')
+        config = self.app.configuration()
+        saved = next(p for p in config['providers'] if p['id'] == 'deepseek')
+        self.assertFalse(saved['has_key'])
+        self.assertFalse(saved['available'])
+        self.assertFalse(self.app.snapshot()['configured'])
+        fields = {'provider':'deepseek', 'models':'A'}
+        with self.assertRaises(ValueError):
+            self.app.dispatch('provider.save', {**fields, 'key':''})
+        self.assertTrue(self.app.dispatch('provider.save', {**fields, 'key':'replacement'})['configured'])
+
+    def test_unavailable_active_model_requires_explicit_reselection(self):
+        self.turn()
+        self.app.dispatch('provider.save', {'provider': 'deepseek', 'key': 'fixture', 'models': 'A,B'})
+        self.app.dispatch('model', {'provider': 'deepseek', 'model': 'A'})
+        state = self.app.dispatch('provider.save', {'provider': 'deepseek', 'models': 'B'})
+        self.assertFalse(state['configured'])
+        self.assertTrue(state['has_models'])
+        self.assertEqual(state['status']['model'], '')
+        self.assertEqual(self.app.configuration()['active'], '')
+        for op in ('turn', 'retry'):
+            with self.assertRaisesRegex(ValueError, '可用的模型'):
+                self.app.dispatch(op, {'text': 'do not send'} if op == 'turn' else {})
+        self.assertEqual(len(self.app.snapshot()['nodes']), 1)
+        self.assertTrue(self.app.dispatch('model', {'provider': 'deepseek', 'model': 'B'})['configured'])
+        state = self.app.dispatch('provider.remove', {'provider': 'deepseek'})
+        self.assertFalse(state['configured'])
+        self.assertFalse(self.app.dispatch('provider.save', {'provider':'ollama', 'models':'fixture'})['configured'])
+        self.assertFalse(Application(self.cwd, self.events.put).snapshot()['configured'])
+        self.assertEqual(self.app.configuration()['models'], [{'provider':'ollama', 'id':'fixture'}])
+        self.assertEqual(self.app.dispatch('model', {'provider': 'ollama', 'model': 'fixture'})['active'], 'ollama/fixture')
+        # Legacy entries can have a model list but no key.
+        providers.save_auth('deepseek', models=['B'])
+        providers.use_model('deepseek', 'B')
+        self.assertFalse(self.app.snapshot()['configured'])
+        self.assertFalse(next(p for p in self.app.configuration()['providers'] if p['id'] == 'deepseek')['available'])
+        with self.assertRaises(ValueError):
+            self.app.dispatch('model', {'provider': 'deepseek', 'model': 'B'})
+
+    def test_catalog_changes_recheck_the_active_model(self):
+        self.app.dispatch('provider.save', {'provider':'deepseek', 'key':'fixture', 'models':'other'})
+        self.assertEqual(self.app.dispatch('provider.remove', {'provider':'deepseek'})['active'], 'ollama/fixture')
+        state = self.app.dispatch('catalog.save', {'provider':'ollama', 'models':['different'], 'prices':{}})
+        self.assertFalse(state['configured'])
+        self.assertEqual(state['active'], '')
+        self.assertTrue(state['has_models'])
+        self.assertEqual(self.app.configuration()['models'], [{'provider':'ollama','id':'different'}])
+
+    def test_stale_turn_and_retry_rejected_before_creating_a_node(self):
+        state = self.turn()
+        target = {'session': state['session'], 'leaf': state['leaf'], 'latest': state['latest_attempt']['id'],
+                  'active': state['active']}
+        before = self.app.session.log.path.read_bytes()
+        for field in target:
+            for op in ('turn', 'retry'):
+                with self.subTest(field=field, op=op), self.assertRaisesRegex(ValueError, '会话状态已变化'):
+                    self.app.dispatch(op, {'text': 'wrong destination'} if op == 'turn' else {}, {**target, field: 'stale'})
+        self.assertEqual(before, self.app.session.log.path.read_bytes())
+        self.assertFalse(self.app.session.busy)
+
+    def test_multiple_tool_results_match_calls_in_history_and_detail(self):
+        class Multiple(Echo):
+            def complete(self, system, messages, cache_points):
+                if any(block.get('type') == 'tool_result' for block in messages[-1]['content']):
+                    return super().complete(system, messages, cache_points)
+                return Reply(content=[{'type': 'tool_use', 'name': 'bash', 'id': i,
+                                       'input': {'command': cmd}}
+                                      for i, cmd in [('a', 'printf FIRST'), ('b', 'printf SECOND'), ('c', 'true')]],
+                             stop_reason='tool_use', usage=Usage(output=10))
+
+        self.app.session._provider = Multiple()
+        state = self.turn('run three commands')
+        content = state['history'][-1]['content']
+        self.assertEqual([(part['kind'], part['text']) for part in content[:-1]], [
+            ('cmd', 'printf FIRST'), ('out', 'FIRST'), ('cmd', 'printf SECOND'), ('out', 'SECOND'),
+            ('cmd', 'true'), ('out', '(no output)')])
+        self.assertEqual(self.app.dispatch('node', {'id': state['leaf']})['content'], content)
+        self.assertEqual(Application(self.cwd, self.events.put).snapshot()['history'][-1]['content'], content)
+
+    def test_reordered_and_missing_tool_results_do_not_shift_later_outputs(self):
+        from types import SimpleNamespace
+        from core_bridge import transcript
+
+        def call(id):
+            return {'type': 'tool_use', 'id': id, 'input': {'command': 'same'}}
+
+        def output(id, text):
+            return {'type': 'tool_result', 'tool_use_id': id, 'content': text}
+
+        node = SimpleNamespace(payload=[
+            {'role':'assistant', 'content':[call('a'), call('b'), call('c')]},
+            {'role':'user', 'content':[output('c','third'), output('a','first')]},
+            {'role':'assistant', 'content':[call('b'), call('d')]},
+            {'role':'user', 'content':[output('b','fourth'), output('d','')]},
+        ])
+        self.assertEqual([p['text'] for p in transcript(node) if p['kind'] == 'out'],
+                         ['first', None, 'third', 'fourth', ''])
+
     def test_non_utf8_tool_output_completes_and_survives_reload(self):
         raw = b'12345678901234567890123456\x82 ' + '正常文本'.encode()
         command = shlex.join([sys.executable, '-c', f"import os; os.write(1,{raw!r}); os.write(2,b'error\\xff')"])
@@ -565,6 +717,26 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.app.dispatch('attachment.preview', {**body, **invalid})
         self.assertEqual(self.retry()['history'][-1]['files'], turn['files'])
+
+    def test_stream_does_not_hide_literal_attachment_examples_or_buffer_an_unclosed_note(self):
+        from attachment_views import visible_delta
+
+        def stream(text, step):
+            parts, pending = [], ''
+            for i in range(0, len(text), step):
+                shown, pending = visible_delta(pending + text[i:i + step])
+                self.assertLessEqual(len(pending), 1024)
+                parts.append(shown)
+            self.assertEqual(pending, '')
+            return ''.join(parts)
+
+        note = '<kaipi:attachment name="x\\"y.gif">GIF → PNG · 已转换</kaipi:attachment>'
+        for step in (1, 4, 40, 200):
+            self.assertEqual(stream('前' + note + '中' + note + '后', step), '前中后')
+        for example in ['<kaipi:attachment>', '<kaipi:attachments>', '<kaipi:attachment other="name">']:
+            self.assertEqual(stream(example + ' 后文', 1), example + ' 后文')
+        incomplete = '<kaipi:attachment name="image">GIF → PNG ' + 'x' * 5000
+        self.assertEqual(stream(incomplete, 4), incomplete)
 
     def test_plain_text_attachment_is_validated_and_frozen(self):
         import base64
