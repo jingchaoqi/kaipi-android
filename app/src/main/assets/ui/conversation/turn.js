@@ -1,6 +1,6 @@
 import { wireFiles } from './attachments.js';
 import { connected, request } from '../bridge.js';
-import { state, acceptSnapshot } from '../store.js';
+import { state, changing, acceptSnapshot } from '../store.js';
 
 import { uiText, toast, fail } from '../components/ui.js';
 
@@ -66,12 +66,18 @@ export function unfinishedAttempt() {
 }
 
 async function submit(op, body, presentation, commit) {
-  if (busy()) return;
+  if (busy() || changing) return;
+  const expected = {
+    session: state.session,
+    leaf: state.leaf,
+    active: state.active,
+    latest: state.latest_attempt?.id ?? null,
+  };
   const ticket = { content: [], ...presentation, commit };
   live = ticket;
   onStart();
   try {
-    await request(op, body);
+    await request(op, body, expected);
     if (live === ticket) accepted();
   } catch (error) {
     // A lost ACK is ambiguous. Read actual core state once, never resend.

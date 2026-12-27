@@ -1,7 +1,7 @@
 import { $, uiText, uiHtml, icon, esc, toast, fail } from '../components/ui.js';
 import { showDialog, closeDialog, confirmDialog, bindDialogForm } from '../components/dialog.js';
 import { connected, request } from '../bridge.js';
-import { state, mutate } from '../store.js';
+import { state, changing, mutate } from '../store.js';
 import { explore, setExplore, retryLatest } from '../conversation/composer.js';
 import { contentHTML, decorateCode } from '../conversation/messages.js';
 import { busy } from '../conversation/turn.js';
@@ -67,6 +67,7 @@ async function inspectorRequest(op, id) {
 }
 
 export async function nodeAction(action, id, closeTree) {
+  if (action !== 'detail' && (busy() || changing)) return;
   try {
     if (action === 'go' || action === 'explore') {
       await mutate('go', { id });

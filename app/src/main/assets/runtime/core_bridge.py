@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import attachment_views
+import provider_settings
 from kaipi import attachments, catalog, context, core, graph, providers, settings
 from kaipi.i18n import tr
 from kaipi.model import blocks, text_of
@@ -49,7 +50,12 @@ def android_instructions(cwd: Path) -> str:
 
 def transcript(node: Any) -> list[dict[str, Any]]:
     result = []
+    # A single assistant message can introduce multiple calls before any results.
+    # Reserve each slot in display order. IDs may be reused in later steps.
+    pending = {}
     for message in node.payload:
+        if message['role'] == 'assistant':
+            pending.clear()
         for block in blocks(message['content']):
             kind = block.get('type')
             if kind == 'text' and message['role'] == 'assistant':
@@ -58,8 +64,14 @@ def transcript(node: Any) -> list[dict[str, Any]]:
                     result.append({'kind': 'text', 'text': text})
             elif kind == 'tool_use':
                 result.append({'kind': 'cmd', 'text': str(block.get('input', {}).get('command', ''))})
+                output = {'kind': 'out', 'text': None}
+                result.append(output)
+                if block.get('id'):
+                    pending[block['id']] = output
             elif kind == 'tool_result':
-                result.append({'kind': 'out', 'text': text_of(block.get('content', ''))})
+                output = pending.pop(block.get('tool_use_id'), None)
+                if output is not None:
+                    output['text'] = text_of(block.get('content', ''))
     return result
 
 
@@ -158,7 +170,12 @@ class Application:
             latest = next(reversed(state.nodes.values()), None)
             data['latest_attempt'] = self.turn_view(latest) if latest else None
             data['sessions'] = self.session_list()
-            data['configured'] = bool(providers.configured_models())
+            models, active = provider_settings.available_models()
+            data['active'] = active
+            data['has_models'] = bool(models)
+            data['configured'] = bool(active)
+            if not active:
+                data['status'].update(provider='', model='')
             data['turn_error'] = self.turn_error
             preferences = settings.read()
             data['appearance'] = preferences.get('appearance', {'mode': 'system', 'color': 'forest'})
@@ -168,14 +185,17 @@ class Application:
     def configuration(self) -> dict[str, Any]:
         auth = providers.auth()
         pricing = self.session.pricing
+        models, active = provider_settings.available_models(auth.get('providers', {}))
+        available = {p for p, _ in models}
         return {
-            'active': providers.active_model(),
-            'models': [{'provider': p, 'id': m} for p, m in providers.configured_models()],
+            'active': active,
+            'models': [{'provider': p, 'id': m} for p, m in models],
             'providers': [
                 {'id': name, 'url': auth.get('providers', {}).get(name, {}).get('base_url', preset.base_url) or ('https://api.anthropic.com' if name == 'anthropic' else ''),
                  'configured': bool(auth.get('providers', {}).get(name)),
+                 'available': name in available,
                  'protocol': preset.api,
-                 'has_key': bool(auth.get('providers', {}).get(name, {}).get('api_key')),
+                 'has_key': provider_settings.valid_key(auth.get('providers', {}).get(name, {}).get('api_key', '')),
                  'needs_key': preset.needs_key,
                  'models': auth.get('providers', {}).get(name, {}).get('models', []),
                  'suggested': [key.removeprefix(f'{price.provider}/') for key, price in pricing.models.items()
@@ -186,7 +206,7 @@ class Application:
             'preferences': settings.read(),
         }
 
-    def dispatch(self, op: str, body: dict[str, Any]) -> Any:
+    def dispatch(self, op: str, body: dict[str, Any], expected: dict[str, Any] | None = None) -> Any:
         s = self.session
         if op == 'state':
             return self.snapshot()
@@ -215,12 +235,21 @@ class Application:
         if op == 'stop':
             s.stop()
             return {'stopping': s.busy}
+        if op in ('turn', 'retry'):
+            s.require_idle()
+            _, active = provider_settings.available_models()
+            if not active:
+                raise ValueError('请先选择可用的模型。')
+            if expected is not None and expected != {
+                'session': s.log.path.stem, 'leaf': s.leaf, 'active': active,
+                'latest': next(reversed(s.log.state.nodes), None),
+            }:
+                raise ValueError('会话状态已变化，请重新确认。')
         if op == 'retry':
             if body:
                 raise ValueError('重试上一轮不接受参数')
             return self.start_turn(retry=True)
         if op == 'turn':
-            s.require_idle()
             plain = str(body.get('text', ''))
             items = body.get('attachments', [])
             if not plain.strip() and items:
@@ -270,27 +299,15 @@ class Application:
             elif op == 'unstage':
                 s.stage([e for e in s.pending if e.src_id != str(body['id'])])
             elif op == 'provider.save':
-                name = str(body['provider'])
-                if name not in providers.BUILTIN:
-                    raise ValueError('未知服务商')
-                url = str(body.get('url', '')).strip()
-                if url and not url.startswith(('https://', 'http://')):
-                    raise ValueError('服务地址需要以 https:// 或 http:// 开头')
-                models = providers.parse_models(str(body.get('models', '')))
-                if not models:
-                    raise ValueError('至少填写一个模型 ID')
-                if providers.BUILTIN[name].needs_key and not (body.get('key') or providers.auth().get('providers', {}).get(name, {}).get('api_key')):
-                    raise ValueError('请填写 API key')
-                providers.save_auth(name, base_url=url, api_key=str(body.get('key', '')).strip(), models=models)
-                if not providers.active_model():
-                    providers.use_model(name, models[0])
+                provider_settings.save_connection(body)
                 s.refresh_configuration()
             elif op == 'provider.remove':
                 providers.remove_auth(str(body['provider']))
                 s.refresh_configuration()
             elif op == 'model':
                 pair = str(body['provider']), str(body['model'])
-                if pair not in providers.configured_models():
+                provider_settings.check_models(pair[0], [pair[1]])
+                if pair not in provider_settings.available_models()[0]:
                     raise ValueError('请先配置这个模型')
                 providers.use_model(*pair)
                 s.refresh_configuration()
@@ -302,7 +319,9 @@ class Application:
                         'prices': {key: value.model_dump() for key, value in prices.items()}}
             elif op == 'catalog.save':
                 from kaipi.ledger import Price
-                catalog.save(str(body['provider']), list(body['models']),
+                name, models = str(body['provider']), list(body['models'])
+                provider_settings.check_models(name, models)
+                catalog.save(name, models,
                              {key: Price.model_validate(value) for key, value in body['prices'].items()})
                 s.refresh_configuration()
             else:
@@ -358,7 +377,7 @@ def run(cwd: Path) -> None:
                     raise ValueError('无效请求')
                 if request.get('op') == 'shutdown':
                     break
-                result = app.dispatch(str(request.get('op', '')), request.get('body', {}))
+                result = app.dispatch(str(request.get('op', '')), request.get('body', {}), request.get('expected'))
                 outgoing.put({'id': request.get('id'), 'result': result})
             except Exception as error:
                 outgoing.put({'id': request.get('id'), 'error': providers.redact(str(error)),

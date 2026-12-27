@@ -1,5 +1,5 @@
 import { $, uiText, uiHtml, icon, esc, fail } from '../components/ui.js';
-import { state, mutate } from '../store.js';
+import { state, changing, mutate } from '../store.js';
 import { showDialog, closeDialog, bindDialogForm } from '../components/dialog.js';
 import { rail } from '../navigation.js';
 import { busy } from './turn.js';
@@ -31,7 +31,7 @@ function renameDialog() {
 export function bindSessions() {
   $('new-chat').onclick = async () => {
     try {
-      if (busy()) return;
+      if (busy() || changing) return;
       await mutate('new');
       rail(false);
       $('draft').focus();
@@ -44,7 +44,7 @@ export function bindSessions() {
     const button = event.target.closest('[data-session]');
     if (!button) return;
     try {
-      if (busy()) return;
+      if (busy() || changing) return;
       await mutate('resume', { id: button.dataset.session });
       rail(false);
     } catch (error) {

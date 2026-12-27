@@ -139,6 +139,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert requests[0][1]["model"] == "model"
         print("PASS: upstream OpenAI-compatible provider over verified HTTPS (mock model)", flush=True)
         app = Application(cwd, lambda event: None)
+        app.dispatch('provider.save', {'provider': 'ollama', 'models': 'fixture'})
         app.session._provider = app.session._cheap = provider
         app.session.rename('Android GUI bridge test')
         with patch("certifi.where", return_value=os.environ["SSL_CERT_FILE"]):

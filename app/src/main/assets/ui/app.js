@@ -1,6 +1,6 @@
 // Android entry point. Views read the last snapshot and own their transient UI state.
 import { bindBridge, connected, disconnect } from './bridge.js';
-import { state, bindStore, acceptSnapshot } from './store.js';
+import { state, changing, bindStore, acceptSnapshot } from './store.js';
 import { $, uiHtml, toast } from './components/ui.js';
 import { bindDialog, closeDialog, onboardingOpen } from './components/dialog.js';
 import { bindNavigation, rail } from './navigation.js';
@@ -15,11 +15,9 @@ import {
 import {
   bindComposer,
   activateDraft,
-  explore,
   renderEngineStatus,
   renderPending,
-  filesLoading,
-  pickedFiles,
+  fileEvent,
   clearFileSelection,
   updateComposer,
 } from './conversation/composer.js';
@@ -41,7 +39,7 @@ import { bindFiles, closeFileDelete, workspaceDialog, workspaceFilesReceived } f
 
 function render(changed = false) {
   if (state) {
-    renderHeader(explore);
+    renderHeader();
     renderSessions();
     renderHistory();
     renderPending();
@@ -49,6 +47,14 @@ function render(changed = false) {
   }
   updateComposer();
   if (!connected) renderEngineStatus();
+}
+
+function mutationChanged() {
+  updateComposer();
+  $('new-chat').disabled = $('rename').disabled = changing || !!live;
+  document.querySelectorAll('[data-retry-turn], [data-node-action="retry"]').forEach((button) => {
+    button.disabled = changing || !!live || !connected;
+  });
 }
 
 function snapshotReceived(previous, source) {
@@ -119,14 +125,9 @@ function receive(event, data) {
       disconnected(data);
       break;
     case 'filesLoading':
-      filesLoading(data);
-      break;
     case 'files':
-      pickedFiles(data);
-      break;
     case 'fileError':
-      clearFileSelection();
-      toast(data);
+      fileEvent(event, data);
       break;
     case 'workspaces':
       workspaceDialog(data);
@@ -153,7 +154,7 @@ function back() {
 }
 
 KaipiLocale.initStatic($('app'));
-bindStore(snapshotReceived);
+bindStore(snapshotReceived, mutationChanged, disconnected);
 bindDialog(back);
 bindTurns(turnStarted, disconnected);
 bindMessages(inspectNode, exploreFrom);

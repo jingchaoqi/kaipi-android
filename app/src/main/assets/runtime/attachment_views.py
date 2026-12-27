@@ -14,6 +14,8 @@ from kaipi.model import blocks
 _NOTE = re.compile(
     r'<kaipi:attachment\s+name="(?:[^"\\]|\\.)*">[A-Za-z0-9_+-]+\s*→\s*[^<\n]*</kaipi:attachment>'
 )
+_NOTE_TAG = '<kaipi:attachment'
+_NOTE_LIMIT = 1024  # Bound temporary buffering even when a closing tag never arrives.
 
 
 def visible_reply(text: str) -> str:
@@ -24,16 +26,21 @@ def visible_reply(text: str) -> str:
 
 
 def visible_delta(text: str) -> tuple[str, str]:
-    """Hold a possible conversion note until its closing tag or the final text event."""
-    start = '<kaipi:attachment'
-    end = '</kaipi:attachment>'
-    pending = text.rfind(start)
-    if pending < 0 or end in text[pending:]:
-        pending = text.rfind('<')
-        if pending < 0 or not start.startswith(text[pending:]):
-            pending = len(text)
-    # Preserve spaces and newlines between streamed chunks.
-    return _NOTE.sub('', text[:pending]), text[pending:]
+    """Delay only a possible conversion note, never a literal <kaipi:attachment>."""
+    clean = _NOTE.sub('', text)
+    pos = clean.rfind(_NOTE_TAG, -_NOTE_LIMIT)
+    if pos >= 0:
+        rest = clean[pos + len(_NOTE_TAG):]
+        name = 'name="'
+        field = rest.lstrip()
+        if rest[:1].isspace() and (name.startswith(field) or field.startswith(name)):
+            if '\n' not in field and '</kaipi:attachment>' not in field:
+                return clean[:pos], clean[pos:]
+    # An opening tag itself may be split across two model packets.
+    pos = clean.rfind('<', -len(_NOTE_TAG))
+    if pos >= 0 and _NOTE_TAG.startswith(clean[pos:]):
+        return clean[:pos], clean[pos:]
+    return clean, ''
 
 
 def _entries(node):

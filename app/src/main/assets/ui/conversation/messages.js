@@ -1,8 +1,9 @@
 import { showFiles, detachFiles } from './attachments.js';
+import { updateStreamContent } from './stream.js';
 import { retryLatest } from './composer.js';
 import { $, uiText, uiHtml, icon, esc, brandImage, copy } from '../components/ui.js';
 import { connected } from '../bridge.js';
-import { state } from '../store.js';
+import { state, changing } from '../store.js';
 import { busy, live, unfinishedAttempt } from './turn.js';
 
 const M = window.KaipiModel;
@@ -24,8 +25,9 @@ export function contentHTML(content, running = false) {
     const item = content[i];
     if (item.kind === 'text') html += `<div class="markdown">${markdown(item.text)}</div>`;
     else if (item.kind === 'cmd') {
-      const output = content[i + 1]?.kind === 'out' ? content[++i].text : running ? uiText('执行中…') : '';
-      html += `<details class="tool"><summary>${icon('code')}<code>${esc(item.text)}</code>${icon('down')}</summary><pre>${esc(output || uiText('无输出'))}</pre></details>`;
+      const output = content[i + 1]?.kind === 'out' ? content[++i].text : running ? uiText('执行中…') : null;
+      const shown = output == null ? uiText('未收到执行结果') : output || uiText('无输出');
+      html += `<details class="tool"><summary>${icon('code')}<code>${esc(item.text)}</code>${icon('down')}</summary><pre>${esc(shown)}</pre></details>`;
     }
   }
   return html;
@@ -69,7 +71,7 @@ function unfinishedHTML(attempt) {
       ${attachment}${error}${output}
       <div class="retry-footer">
         ${retryControl(attempt, true)}
-        <span class="retry-model">${uiText('当前模型')} · ${esc(state.status?.model || state.model)}</span>
+        <span class="retry-model">${state.configured ? uiText('当前模型') + ' · ' + esc(state.status.model) : uiText('选择模型')}</span>
         <button type="button" class="retry-tree icon-button" data-node="${esc(attempt.id)}"
           aria-label="${uiText('在上下文树中查看')}">${icon('tree')}</button>
       </div>
@@ -77,24 +79,44 @@ function unfinishedHTML(attempt) {
   </article>`;
 }
 
-function historyHTML(turn, retry) {
+function historyFooter(turn, retry) {
   const id = esc(turn.id);
   const aborted =
     turn.status === 'aborted' ? uiText('<div class="turn-aborted">此轮未完成，不进入后续上下文。</div>') : '';
   const cost = turn.cost > 0 ? ` · $${turn.cost.toFixed(4)}` : '';
-  return uiHtml`<article class="turn" data-turn="${id}">
-    ${question(turn.input)}
-    ${assistantMeta(turn.label, turn.id)}
-    ${contentHTML(turn.content)}
-    ${aborted}
+  return uiHtml`${aborted}
     <div class="turn-actions">
       <button class="icon-button" data-copy-turn="${id}" aria-label="复制回答">${icon('copy')}</button>
       ${retry}
       <button class="icon-button" data-branch="${id}" aria-label="从这里探索">${icon('branch')}</button>
       <button class="icon-button" data-node="${id}" aria-label="在上下文树中查看">${icon('tree')}</button>
       <span class="turn-cost">${M.tokens(M.usageTotal(turn.usage))} tokens${cost}</span>
-    </div>
+    </div>`;
+}
+
+function historyHTML(turn, retry) {
+  return `<article class="turn" data-turn="${esc(turn.id)}">
+    ${question(turn.input)}
+    ${assistantMeta(turn.label, turn.id)}
+    <div class="turn-content">${contentHTML(turn.content)}</div>
+    ${historyFooter(turn, retry)}
   </article>`;
+}
+
+function finishLive(element, turn, retry) {
+  // The terminal snapshot can arrive before the last animation frame. Reconcile
+  // it in place rather than detaching the user's selection on completion.
+  detachFiles(element);
+  element.removeAttribute('id');
+  element.dataset.turn = turn.id;
+  element.querySelector('.turn-question').outerHTML = question(turn.input);
+  element.querySelector('.assistant-meta').outerHTML = assistantMeta(turn.label, turn.id);
+  const body = element.querySelector('.live-content');
+  body.className = 'turn-content';
+  updateStreamContent(body, contentHTML(turn.content));
+  decorateCode(body);
+  element.querySelector('.live-phase').outerHTML = historyFooter(turn, retry);
+  showFiles(element, turn.files, turn.id);
 }
 
 // A path change usually shares a long prefix with the previous conversation.
@@ -147,6 +169,13 @@ export function renderHistory() {
     }
     row.turn = turn;
     keep++;
+  }
+  if (liveRow?.turn.nodeId && liveRow.element === messages.children[keep] && turns[keep]?.id === liveRow.turn.nodeId) {
+    const turn = turns[keep];
+    const retry = retryControl(turn);
+    const element = liveRow.element;
+    finishLive(element, turn, retry);
+    historyRows[keep++] = { element, turn, language, retry };
   }
   while (messages.childElementCount > keep) {
     detachFiles(messages.lastElementChild);
@@ -211,13 +240,19 @@ export function renderLive() {
   article.querySelector('.soft-label').hidden = !!(live.partial || live.content.length);
   while (liveRow.rendered < live.content.length) {
     const part = live.content[liveRow.rendered++];
-    // A stream becomes one or more final blocks. Reuse the preview when it matches.
     if (liveRow.preview) {
-      const same = part.kind === 'text' && part.text === liveRow.partial;
-      if (!same) liveRow.preview.remove();
+      const preview = liveRow.preview;
+      const partial = liveRow.partial;
       liveRow.preview = null;
       liveRow.partial = '';
-      if (same) continue;
+      if (part.kind === 'text') {
+        if (part.text !== partial) {
+          updateStreamContent(preview, markdown(part.text));
+          decorateCode(preview);
+        }
+        continue;
+      }
+      preview.remove();
     }
     if (part.kind === 'out') {
       const output = body.lastElementChild?.querySelector('pre');
@@ -235,7 +270,7 @@ export function renderLive() {
       body.append(liveRow.preview);
     }
     liveRow.partial = live.partial;
-    liveRow.preview.innerHTML = markdown(live.partial);
+    updateStreamContent(liveRow.preview, markdown(live.partial));
     decorateCode(liveRow.preview);
   }
   if (follow) scrollBottom(false);
@@ -252,7 +287,7 @@ export function bindMessages(inspectNode, exploreFrom) {
       branch = event.target.closest('[data-branch]'),
       copyTurn = event.target.closest('[data-copy-turn]');
     if (node) inspectNode(node.dataset.node);
-    if (branch) {
+    if (branch && !busy() && !changing) {
       await exploreFrom(branch.dataset.branch);
     }
     if (copyTurn) {

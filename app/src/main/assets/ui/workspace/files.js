@@ -3,7 +3,8 @@ import { $, uiText, uiHtml, icon, esc, toast, hideToast, copy } from '../compone
 import { showDialog, closeDialog } from '../components/dialog.js';
 import { disconnect } from '../bridge.js';
 import { busy } from '../conversation/turn.js';
-import { saveDraft, renderEngineStatus } from '../conversation/composer.js';
+import { saveDraft, renderEngineStatus, clearFileSelection } from '../conversation/composer.js';
+import { changing } from '../store.js';
 
 let workspaceBrowser = { request: 0, path: '' };
 let fileDelete = null,
@@ -21,8 +22,10 @@ export function workspaceDialog(items) {
       (button) =>
         (button.onclick = () => {
           if (busy()) return toast(uiText('请先结束当前回合再切换工作区。'));
+          if (changing) return toast(uiText('正在切换，请稍候。'));
           saveDraft();
           disconnect(uiText('正在切换工作区'));
+          clearFileSelection();
           closeDialog();
           renderEngineStatus();
           Native.workspace(button.dataset.workspace);

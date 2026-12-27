@@ -18,7 +18,7 @@ async function configuration() {
   if ($('dialog').firstElementChild === owner && !onboardingOpen()) return config;
 }
 
-async function openModelPicker() {
+export async function openModelPicker() {
   try {
     const config = await configuration();
     if (!config) return;
@@ -185,7 +185,7 @@ function renderProviderOptions(editor) {
   );
   const rows = list.map((p) => {
     const selected = p.id === providerSelection;
-    const indicator = p.configured ? `<span class="provider-connected">${uiText('已连接')}</span>` : '';
+    const indicator = p.available ? `<span class="provider-connected">${uiText('已连接')}</span>` : '';
     return `<button type="button" class="provider-option" role="option" aria-selected="${selected}" data-provider="${esc(p.id)}">
       ${providerMark(p)}
       <span class="provider-option-copy">
@@ -236,7 +236,7 @@ function providerFields(editor) {
   </div>`;
   $('provider-fields').innerHTML = uiHtml`<form id="provider-form" class="provider-form" novalidate>
     <label class="field">服务地址<input id="provider-url" type="url" value="${esc(draft?.url ?? p.url)}" spellcheck="false" autocomplete="off"></label>
-    <label class="field">API key<input id="provider-key" type="password" autocomplete="new-password" placeholder="${uiText(keyHint)}">
+    <label class="field">API key<input id="provider-key" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="provider-error" placeholder="${uiText(keyHint)}">
       <small>保存在应用私有目录，不进入对话或工作区。</small>
     </label>
     <label class="field">模型 ID<textarea id="provider-models" rows="2" spellcheck="false"
@@ -246,26 +246,52 @@ function providerFields(editor) {
     <div id="provider-error" class="error-message" role="alert"></div>
     <button id="provider-save" class="button primary" type="submit" ${!connected ? 'disabled' : ''}>${icon('check')}${uiText(onboarding ? '保存并开始' : '保存连接')}</button>
   </form>${actions}`;
-  $('provider-key').value = draft?.key || '';
+  const key = $('provider-key');
+  key.value = draft?.key || '';
+  const validateKey = (value) => {
+    if (!value && (!p.needs_key || p.has_key)) return true;
+    if (value && !/[^\x21-\x7e]|['"`\\]/.test(value)) return true;
+    key.setAttribute('aria-invalid', 'true');
+    $('provider-error').textContent = uiText(value
+      ? 'API key 不能包含空白、引号、反斜杠或不可见字符，请使用半角字符。'
+      : '请填写 API key');
+    key.focus();
+    return false;
+  };
+  // Password inputs silently remove line breaks. Check the original paste first.
+  key.onpaste = (event) => {
+    const text = event.clipboardData?.getData('text/plain');
+    if (text && !validateKey(text)) event.preventDefault();
+  };
+  key.oninput = () => {
+    if (key.hasAttribute('aria-invalid')) {
+      key.removeAttribute('aria-invalid');
+      $('provider-error').textContent = '';
+    }
+  };
   $('provider-form').onsubmit = async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     if (!connected || $('provider-save').disabled) return;
+    // A rejected paste leaves the previous value in the input. Don't silently
+    // submit that value (or reuse a saved key) until the user edits the field.
+    if (key.hasAttribute('aria-invalid')) return key.focus();
+    if (!validateKey(key.value)) return;
     const fields = {
       provider: p.id,
       url: $('provider-url').value.trim(),
-      key: $('provider-key').value,
+      key: key.value,
       models: $('provider-models').value,
     };
     $('provider-save').disabled = true;
     try {
-      await mutate('provider.save', fields);
+      const next = await mutate('provider.save', fields);
       if (!form.isConnected) return;
       editor.drafts.clear();
       if (onboarding) editor.onSaved();
       else {
         closeDialog();
-        toast(uiText('连接已保存。可以开始对话了。'));
+        toast(uiText(next.configured ? '连接已保存。可以开始对话了。' : '请先选择可用的模型。'));
       }
     } catch (error) {
       if (!form.isConnected) return fail(error);
@@ -307,6 +333,6 @@ function providerFields(editor) {
 
 export function bindProviders() {
   $('settings').onclick = () => openSettings();
-  $('provider-reminder').onclick = () => openSettings();
+  $('provider-reminder').onclick = openModelPicker;
   $('model-picker').onclick = openModelPicker;
 }

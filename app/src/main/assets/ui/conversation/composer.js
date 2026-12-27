@@ -1,17 +1,16 @@
 import { confirmDialog } from '../components/dialog.js';
 import { $, uiText, uiHtml, icon, esc, toast, fail } from '../components/ui.js';
 import { connected, request } from '../bridge.js';
-import { state, mutate } from '../store.js';
-import { openSettings } from '../settings/providers.js';
+import { state, changing, mutate } from '../store.js';
+import { openModelPicker } from '../settings/providers.js';
 import { wireFiles } from './attachments.js';
-import { renderHeader } from './header.js';
 import { busy, retryTurn, sendTurn, stopTurn } from './turn.js';
 
 // Draft text survives restarts. Attachment bytes only live in this WebView.
 let drafts = {};
 let session = null;
 let attachments = [];
-let fileSession = null;
+let nextPickerId = 0;
 let selection = null;
 let editVersion = 0;
 export let explore = false;
@@ -46,7 +45,7 @@ export function activateDraft(id) {
     const saved = drafts[id] || {};
     $('draft').value = saved.text || '';
     attachments = saved.attachments || [];
-    explore = !!saved.explore;
+    explore = !!saved.explore && !!state.nodes.length;
   }
   resizeDraft();
   renderAttachments();
@@ -55,7 +54,6 @@ export function activateDraft(id) {
 export function setExplore(value) {
   explore = value;
   updateComposer();
-  if (state) renderHeader(explore);
   saveDraft();
 }
 
@@ -70,17 +68,17 @@ function send(event) {
   event.preventDefault();
   if (!connected || !state) return;
   if (busy()) return stopTurn();
-  if (selection) return;
+  if (selection || changing) return;
   const text = $('draft').value.trim();
   if (!text && !attachments.length) return;
   if (!state.configured) {
-    toast(uiText('先连接一个模型，让对话开始。'));
-    openSettings();
-    return;
+    return openModelPicker();
   }
   const submitted = { text, attachments: attachments.slice(), explore };
   const version = editVersion;
+  const owner = session;
   return sendTurn(submitted, () => {
+    if (session !== owner) return;
     // Edits can arrive before the ACK. Retire only the sent text and files.
     if (version === editVersion) $('draft').value = '';
     attachments = attachments.filter((file) => !submitted.attachments.includes(file));
@@ -131,13 +129,13 @@ export function updateComposer() {
   $('context-size').hidden = !connected || !state?.configured;
   $('provider-reminder').hidden = !connected || !!state?.configured;
   const running = busy();
-  $('send').disabled = !connected || (!running && (!!selection || (!$('draft').value.trim() && !attachments.length)));
+  $('send').disabled = !connected || (!running && (changing || !!selection || (!$('draft').value.trim() && !attachments.length)));
   $('send').classList.toggle('stopping', running);
   $('send').innerHTML = icon(running ? 'stop' : 'arrow');
   $('send').setAttribute('aria-label', running ? uiText('停止生成') : uiText('发送消息'));
   $('explore-toggle').setAttribute('aria-pressed', String(explore));
-  $('explore-toggle').disabled = running;
-  $('attach').disabled = running || !connected || !!selection;
+  $('explore-toggle').disabled = running || changing || !state?.nodes.length;
+  $('attach').disabled = running || changing || !connected || !!selection;
   $('draft').placeholder = running ? uiText('正在生成，你也可以先写下一个想法…') : uiText('写下你的想法…');
 }
 
@@ -150,25 +148,23 @@ export function renderEngineStatus() {
     `<span class="engine-sprout" aria-hidden="true"><i></i><i></i><i></i></span><span>${uiText('正在加载kaipi引擎')}</span>`;
 }
 
-export function filesLoading(count) {
-  if (fileSession !== session) return;
-  selection = { names: Array(count).fill(uiText('正在读取附件…')) };
-  renderAttachments();
-}
-
 export function clearFileSelection() {
-  fileSession = null;
   selection = null;
   renderAttachments();
 }
 
-export function pickedFiles(files) {
-  if (fileSession !== session) {
-    fileSession = null;
-    return toast(uiText('对话已切换，请重新添加附件。'));
+export function fileEvent(event, { id, value }) {
+  // A draft switch invalidates the entire picker, including late errors and cancellation.
+  if (!id || selection?.id !== id) return;
+  if (event === 'filesLoading') {
+    selection.names = Array(value).fill(uiText('正在读取附件…'));
+    renderAttachments();
+  } else if (event === 'fileError') {
+    clearFileSelection();
+    toast(value);
+  } else {
+    addAttachments(value);
   }
-  fileSession = null;
-  addAttachments(files);
 }
 
 async function addAttachments(files, read = false) {
@@ -258,8 +254,9 @@ export function bindComposer() {
   };
   $('attach').onclick = () => {
     if (window.Native?.pickFile) {
-      fileSession = session;
-      Native.pickFile();
+      selection = { id: String(++nextPickerId), names: [] };
+      renderAttachments();
+      Native.pickFile(selection.id);
     } else $('file-input').click();
   };
   $('file-input').onchange = () => {
@@ -290,17 +287,13 @@ export function bindComposer() {
 }
 
 export async function retryLatest() {
-  if (busy()) return;
+  if (busy() || changing) return;
   if (!connected) return toast(uiText('本地引擎尚未连接，请稍候或重新连接。'));
   if (!state?.retryable || !state.latest_attempt) return;
-  if (!state.configured) {
-    toast(uiText('先连接一个模型，让对话开始。'));
-    openSettings();
-    return;
-  }
+  if (!state.configured) return openModelPicker();
   const attempt = state.latest_attempt;
   const retry = async () => {
-    if (!connected || busy() || !state.retryable || state.latest_attempt?.id !== attempt.id)
+    if (!connected || busy() || changing || !state.configured || !state.retryable || state.latest_attempt?.id !== attempt.id)
       throw new Error(uiText('会话状态已变化，请重新确认。'));
     await retryTurn(attempt);
   };

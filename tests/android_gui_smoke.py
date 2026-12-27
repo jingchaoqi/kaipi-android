@@ -61,6 +61,13 @@ try:
         model = providers.build('android-test/model',{'android-test':cfg})
         events = []
         app = Application(cwd,events.append)
+        app.dispatch('provider.save', {'provider': 'ollama', 'models': 'fixture'})
+        try:
+            app.dispatch('provider.save', {'provider':'deepseek', 'models':'fixture', 'key':'"invalid"'})
+            raise AssertionError('Pasted quotation marks were accepted')
+        except ValueError:
+            assert Application(cwd, events.append).snapshot()['active'] == 'ollama/fixture'
+        print('PASS: invalid key rejected, saved configuration still loads', flush=True)
         app.session.rename('GUI smoke')
         app.session._provider = app.session._cheap = model
         # Use a real PNG so the device must load the packaged decoders before submission.
