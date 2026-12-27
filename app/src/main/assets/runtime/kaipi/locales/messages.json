@@ -267,9 +267,25 @@
     "zh": "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
     "en": "[node-id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]"
   },
-  "选择节点，把结论嫁接到下一条消息": {
-    "zh": "选择节点，把结论嫁接到下一条消息",
-    "en": "Choose a node to graft its conclusion into the next message"
+  "{node} 已在待嫁接列表中，可用 /graft {node} --remove 移除": {
+    "zh": "{node} 已在待嫁接列表中，可用 /graft {node} --remove 移除",
+    "en": "{node} is already staged. Use /graft {node} --remove to remove it."
+  },
+  "{node} 不在待嫁接列表中": {
+    "zh": "{node} 不在待嫁接列表中",
+    "en": "{node} is not staged for grafting"
+  },
+  "已从待嫁接列表移除 {node}": {
+    "zh": "已从待嫁接列表移除 {node}",
+    "en": "Removed {node} from pending grafts"
+  },
+  "--remove 不能与其他嫁接选项一起使用": {
+    "zh": "--remove 不能与其他嫁接选项一起使用",
+    "en": "--remove cannot be combined with other graft options"
+  },
+  "将节点结论带入下一轮，用 --remove 取消待嫁接": {
+    "zh": "将节点结论带入下一轮，用 --remove 取消待嫁接",
+    "en": "Stage a node for the next turn or use --remove to unstage it"
   },
   "<节点id>": {
     "zh": "<节点id>",
@@ -912,8 +928,16 @@
     "en": "estimated savings ${money:.4f}"
   },
   "{v0} is not live; restore it first": {
-    "zh": "{v0} 已归档或废弃，请先恢复",
-    "en": "{v0} is not live; restore it first"
+    "zh": "{v0} 已归档，请先用 /restore {v0} 恢复",
+    "en": "{v0} is archived. Run /restore {v0} first."
+  },
+  "{node} 已废弃，无法对其执行此操作": {
+    "zh": "{node} 已废弃，无法对其执行此操作",
+    "en": "This action is unavailable for discarded node {node}."
+  },
+  "{node} 中找不到工具输出 {ids}": {
+    "zh": "{node} 中找不到工具输出 {ids}",
+    "en": "No matching tool output in {node} for {ids}."
   },
   "at {v0} ({kind}); next input opens a branch here": {
     "zh": "已到达 {v0}（{kind}）；下一条输入从此继续",
@@ -998,6 +1022,14 @@
   "a turn is running": {
     "zh": "当前回合正在运行",
     "en": "a turn is running"
+  },
+  "工作区正在写入，请稍后重试": {
+    "zh": "工作区正在写入，请稍后重试",
+    "en": "Another client is writing to this workspace. Please try again shortly."
+  },
+  "会话已在其他客户端更改，请重新打开会话": {
+    "zh": "会话已在其他客户端更改，请重新打开会话",
+    "en": "Another client changed this session. Reopen the session to continue."
   },
   "等待模型": {
     "zh": "等待模型",
@@ -1358,6 +1390,10 @@
   "输入 /retry 可重新运行上一轮。": {
     "zh": "输入 /retry 可重新运行上一轮。",
     "en": "Enter /retry to run the last turn again."
+  },
+  "本轮运行过命令，已有改动会保留。重试可能重复执行，请先检查工作区。": {
+    "zh": "本轮运行过命令，已有改动会保留。重试可能重复执行，请先检查工作区。",
+    "en": "Commands may have changed your workspace. Check it before retrying. Changes persist and commands may run again."
   },
   "重新运行最新一轮，保留原始输入，不带入旧回复": {
     "zh": "重新运行最新一轮，保留原始输入，不带入旧回复",

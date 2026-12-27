@@ -297,7 +297,7 @@ export async function retryLatest() {
       throw new Error(uiText('会话状态已变化，请重新确认。'));
     await retryTurn(attempt);
   };
-  if (attempt.has_tools || attempt.status === 'tombstone') {
+  if (attempt.command_started || attempt.has_tools || attempt.status === 'tombstone') {
     confirmDialog(
       uiText('重新运行上一轮？'),
       uiText('本轮可能已执行工具操作。重试会使用当前模型重新开始，已有文件改动不会自动撤销。'),

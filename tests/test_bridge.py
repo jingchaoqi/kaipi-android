@@ -1,5 +1,6 @@
 """Integration tests for Android's core adapter using real logs, Git and local endpoints."""
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -71,11 +72,36 @@ class BridgeTests(unittest.TestCase):
     def retry(self):
         return self.operation('retry', {})
 
+    @contextmanager
+    def running_turn(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Waiting(Echo):
+            def complete(self, *args):
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError('Test did not release the model')
+                return super().complete(*args)
+
+        self.app.session._provider = Waiting()
+        self.app.dispatch('turn', {'text': 'waiting for the model'})
+        try:
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(self.app.session.busy)
+            yield
+        finally:
+            release.set()
+            self.app.worker.join(5)
+            self.assertFalse(self.app.session.busy)
+
     def test_inactive_session_summaries_follow_log_changes(self):
         self.turn()
         original = self.app.session.log.path
         self.app.dispatch('new', {})
+        cold = Application(self.cwd, self.events.put)
         with patch.object(Log, 'open', wraps=Log.open) as read:
+            # A fresh adapter can list inactive chats without opening their logs.
+            self.assertIn('Adapter test', [row['name'] for row in cold.session_list()])
             self.app.snapshot()
             self.app.snapshot()
             self.assertEqual(read.call_count, 0)
@@ -96,6 +122,51 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(restored.get('unavailable'))
             original.unlink()
             self.assertFalse(any(item['id'] == original.stem for item in self.app.snapshot()['sessions']))
+
+    def test_resume_restores_branch_and_pending_graft_across_sessions(self):
+        root = self.turn('root')['leaf']
+        main = self.turn('main')['leaf']
+        self.app.dispatch('go', {'id': root})
+        branch = self.turn('side', explore=True)
+        source = {'id': main, 'depth': 'leaf'}
+        staged = self.app.dispatch('graft', source)
+        with self.assertRaises(ValueError):
+            self.app.dispatch('graft', source)
+        self.assertEqual([], self.app.dispatch('new', {})['pending'])
+        self.turn('a different conversation')
+
+        reopened = Application(self.cwd, self.events.put)
+        restored = reopened.dispatch('resume', {'id': branch['session']})
+        self.assertEqual(branch['leaf'], restored['leaf'])
+        self.assertEqual(main, restored['trunk'])
+        self.assertEqual(staged['pending'], restored['pending'])
+        self.assertEqual([], reopened.dispatch('unstage', {'id': main})['pending'])
+        self.assertEqual([], Application(self.cwd, self.events.put).snapshot()['pending'])
+
+    def test_resume_current_session_refreshes_a_stale_writer(self):
+        first = self.turn('root')
+        other = Application(self.cwd, self.events.put)
+        with self.running_turn():
+            with self.assertRaises(core.BusyError):
+                other.dispatch('rename', {'name': 'while busy'})
+        with self.assertRaises(core.BusyError):
+            other.dispatch('go', {'id': first['leaf']})
+        refreshed = other.dispatch('resume', {'id': first['session']})
+        self.assertEqual(self.app.snapshot()['history'], refreshed['history'])
+        self.assertEqual(first['leaf'], other.dispatch('go', {'id': first['leaf']})['leaf'])
+
+    def test_reopen_recovers_saved_branch_when_the_cursor_write_was_interrupted(self):
+        root = self.turn('root')['leaf']
+        path = self.app.session.cursor_path
+        previous = path.read_bytes()
+        branch = self.turn('side', explore=True)
+        # Simulate a crash after the turn reached disk, before its cursor did.
+        path.write_bytes(previous)
+        reopened = Application(self.cwd, self.events.put)
+        self.assertEqual(branch['leaf'], reopened.snapshot()['leaf'])
+        self.assertEqual(previous, path.read_bytes())
+        reopened.dispatch('go', {'id': root})
+        self.assertEqual(root, Application(self.cwd, self.events.put).snapshot()['leaf'])
 
     def test_truncated_session_resumes_without_repair_until_append(self):
         first = self.turn('before interruption')
@@ -246,6 +317,7 @@ class BridgeTests(unittest.TestCase):
         failed = self.operation('turn',{'text':'read [file1]','attachments':[attachment],'explore':True})
         attempt = failed['latest_attempt']
         self.assertTrue(failed['retryable'] and attempt['attachments'] and attempt['has_tools'])
+        self.assertTrue(attempt['command_started'])
         self.assertEqual('aborted',attempt['status'])
         self.assertIn('model read timeout',failed['turn_error'])
         self.assertNotIn(attempt['id'],[turn['id'] for turn in failed['history']])
@@ -261,6 +333,7 @@ class BridgeTests(unittest.TestCase):
         self.assertIn('FROZEN_ATTACHMENT',str(replacement.messages))
         self.assertNotIn('OLD_TOOL_RESULT',str(replacement.messages))
         self.assertEqual(parent,state['latest_attempt']['parent_id'])
+        self.assertFalse(state['latest_attempt'].get('command_started'))
         self.assertEqual(parent,state['trunk'])
         self.assertEqual([],state['pending'])
         self.assertEqual(before,self.app.session.log.state.nodes[attempt['id']].model_dump())
@@ -632,26 +705,21 @@ class BridgeTests(unittest.TestCase):
                 self.app.dispatch('preferences', {'language':invalid})
         with self.assertRaises(ValueError):
             self.app.dispatch('preferences', {'language':'en','android_language_confirmed':'yes'})
-        before = self.app.session.log.path.read_bytes()
-        self.app.session.claim()
-        try:
+        with self.running_turn():
+            before = self.app.session.log.path.read_bytes()
             self.app.dispatch('preferences', {'language':'en','android_language_confirmed':True,'android_onboarding_complete':False})
             self.app.dispatch('preferences', {'language':'en','android_onboarding_complete':True})
-        finally:
-            self.app.session.idle.set()
+            self.assertEqual(before, self.app.session.log.path.read_bytes())
         saved = Application(self.cwd,self.events.put).snapshot()['preferences']
         self.assertEqual('en',saved['language'])
         self.assertTrue(saved['android_language_confirmed'] and saved['android_onboarding_complete'])
-        self.assertEqual(before,self.app.session.log.path.read_bytes())
+
     def test_appearance_is_validated_saved_and_available_while_executing(self):
-        self.app.session.claim()
-        try:
+        with self.running_turn():
             self.app.dispatch('appearance', {'mode':'dark','color':'indigo'})
             self.assertEqual({'mode':'dark','color':'indigo'}, self.app.snapshot()['appearance'])
             with self.assertRaises(ValueError):
                 self.app.dispatch('appearance', {'mode':'invalid','color':'clay'})
-        finally:
-            self.app.session.idle.set()
         restored = Application(self.cwd, self.events.put)
         self.assertEqual('indigo', restored.snapshot()['appearance']['color'])
     def test_node_details_and_navigation_leave_workspace_untouched(self):

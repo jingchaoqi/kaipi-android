@@ -20,7 +20,7 @@ import provider_settings
 from kaipi import attachments, catalog, context, core, graph, providers, settings
 from kaipi.i18n import tr
 from kaipi.model import blocks, text_of
-from kaipi.store import Log, list_sessions
+from kaipi.store import list_sessions
 
 PROTOCOL = 1
 MAX_REQUEST = 56 * 1024 * 1024
@@ -82,7 +82,7 @@ class Application:
         self.session = core.Session(cwd, app_instructions=self.app_instructions if not list_sessions(cwd) else None)
         self.publish = publish
         self.worker: threading.Thread | None = None
-        self._summaries: dict[Path, tuple[tuple[int, ...], str, int]] = {}
+        self._interrupted_command: str | None = None
         self.turn_error = ''
         self._pending_note = ''
 
@@ -90,6 +90,8 @@ class Application:
         data = asdict(event)
         if event.kind == 'start':
             self.turn_error = ''
+        if event.kind == 'aborted' and event.command_started:
+            self._interrupted_command = event.node_id
         if event.kind == 'error' or (event.kind == 'aborted' and event.text):
             # The Android composer sends messages literally and has no slash commands.
             if event.text.endswith(tr('上下文空间不足，请用 /compact 压缩历史、减少输入或切换更大窗口的模型')):
@@ -130,31 +132,25 @@ class Application:
         return {'accepted': True}
 
     def session_list(self) -> list[dict[str, Any]]:
-        """Build sidebar rows under the snapshot lock. Never cache a log or its payload."""
+        """Use Core's persisted summaries without loading inactive chats into the GUI."""
         current = self.session.log
+        cursor = core.Cursor.read(self.session.cursor_path)
         rows = []
-        summaries = {}
         for path in reversed(list_sessions(self.session.cwd)):
             row = {'id': path.stem, 'current': path == current.path}
             if path == current.path:
                 name, turns = core.session_title(current.state), len(current.state.nodes)
             else:
                 try:
-                    stat = path.stat()
-                    revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-                    cached = self._summaries.get(path)
-                    if cached and cached[0] == revision:
-                        _, name, turns = cached
-                    else:
-                        state = Log.open(path).state
-                        name, turns = core.session_title(state), len(state.nodes)
-                    summaries[path] = (revision, name, turns)
+                    info = cursor.info(path, path.stat())
+                    name, turns = info.title or tr('(空对话)'), info.turns
+                except FileNotFoundError:
+                    continue
                 except (OSError, ValueError, KeyError):
                     # A damaged inactive session must not block ready/settled for the active one.
                     rows.append({**row, 'name': path.stem, 'turns': 0, 'unavailable': True})
                     continue
             rows.append({**row, 'name': name, 'turns': turns})
-        self._summaries = summaries
         return rows
 
     def snapshot(self) -> dict[str, Any]:
@@ -169,6 +165,8 @@ class Application:
             data['history'] = [self.turn_view(n) for n in graph.lineage(state, leaf) if n.payload] if leaf else []
             latest = next(reversed(state.nodes.values()), None)
             data['latest_attempt'] = self.turn_view(latest) if latest else None
+            if latest and latest.id == self._interrupted_command:
+                data['latest_attempt']['command_started'] = True
             data['sessions'] = self.session_list()
             models, active = provider_settings.available_models()
             data['active'] = active
@@ -297,7 +295,7 @@ class Application:
                     raise ValueError('无效的嫁接深度')
                 s.graft(str(body['id']), depth, [])
             elif op == 'unstage':
-                s.stage([e for e in s.pending if e.src_id != str(body['id'])])
+                s.ungraft(str(body['id']))
             elif op == 'provider.save':
                 provider_settings.save_connection(body)
                 s.refresh_configuration()
@@ -384,8 +382,10 @@ def run(cwd: Path) -> None:
                               'code': 'busy' if isinstance(error, core.BusyError) else 'invalid'})
     finally:
         app.session.stop()
-        app.session.idle.wait(5)
-        app.session.save()
-        core.release_lock(cwd)
-        outgoing.put(None)
-        output.join(2)
+        try:
+            if app.session.idle.wait(5):
+                app.session.close(keep_empty=True)
+        finally:
+            core.release_lock(cwd)
+            outgoing.put(None)
+            output.join(2)

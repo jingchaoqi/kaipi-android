@@ -57,11 +57,14 @@ try {
   await page.check('input[value="leaf"]');
   await page.click('#graft-form button[type=submit]');
   await page.waitForFunction(()=>document.querySelectorAll('.graft-chip').length===1);
+  assert.ok(await page.isDisabled('[data-node-action="graft"]'));
+  assert.match(await page.textContent('[data-node-action="graft"]'), /已加入待嫁接列表/);
   await page.click('#tree-close');
   await page.click('[data-unstage]');
   await page.waitForFunction(()=>document.querySelectorAll('.graft-chip').length===0);
   await page.click('#tree-toggle');
   await page.locator('.tree-node').filter({hasText:'N3'}).click();
+  assert.ok(await page.isEnabled('[data-node-action="graft"]'));
   await page.click('[data-node-action="archive"]');
   await page.click('#confirm');
   await page.waitForFunction(()=>document.querySelectorAll('.tree-node').length===4);

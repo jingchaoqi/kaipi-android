@@ -11,9 +11,9 @@ from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatte
 from kaipi import context, core, graph, ledger, settings, update
 from kaipi.core import Session, session_title
 from kaipi.display import BOLD, DIM, GREEN, RED, RESET, columns, styled
-from kaipi.i18n import tr
-from kaipi.model import Depth, blocks, text_of
-from kaipi.store import Log, list_sessions
+from kaipi.i18n import render_batch, tr
+from kaipi.model import Depth, Node, blocks, text_of
+from kaipi.store import list_sessions
 
 PLACEHOLDER = "「您即将输入的下一句」"
 
@@ -30,12 +30,14 @@ def burden_line(s: Session) -> str:
     return tr("trunk burden: {v0}", v0=ledger.fmt(ledger.trunk_burden(s.log.state)))
 
 
-def turn_line(s: Session, node_id: str, *, exploration: bool | None = None) -> str:
+def turn_line(
+    s: Session, node_id: str, *, exploration: bool | None = None, trunk: set[str] | None = None
+) -> str:
     """Format a turn's saved usage; replay shows its own context, not today's trunk."""
     n = s.log.state.nodes[node_id]
     replay = exploration is None
     if replay:
-        exploration = not graph.on_trunk(s.log.state, node_id)
+        exploration = node_id not in (trunk if trunk is not None else graph.trunk_ids(s.log.state))
     return tr(
         "[{v0} {kind}] ${cost:.4f}  cache read {v3}/{v4}  {v5}",
         v0=s.name(node_id),
@@ -144,7 +146,7 @@ COMMANDS = {
     ),
     "graft": Command(
         "[节点id] [--depth leaf|leaf+summary|branch] [--with-tool <id>...]",
-        "选择节点，把结论嫁接到下一条消息",
+        "将节点结论带入下一轮，用 --remove 取消待嫁接",
         "picker",
         target="node",
         requires_empty_queue=True,
@@ -248,39 +250,48 @@ def delta_line(before: int, after: int) -> str:
     )
 
 
+@render_batch()
 def tree_rows(
-    s: Session, *, compact: bool = False, live_only: bool = False
+    s: Session, *, compact: bool = False, live_only: bool = False, width: int = 80
 ) -> list[tuple[str, str]]:
     """Tree order and connectors shared by static output and interactive navigation."""
     st = s.log.state
-    trunk = graph.trunk(st)
-    trunk_ids = {n.id for n in graph.lineage(st, trunk)} if trunk else set()
+    trunk_ids = graph.trunk_ids(st)
     out: list[tuple[str, str]] = []
 
-    def walk(parent: str | None, prefix: str) -> None:
-        children = graph.children(st, parent, live_only=live_only)
-        for i, n in enumerate(children):
-            last = i == len(children) - 1
-            branch = "└─ " if last else "├─ "
-            status = {
-                "archived": tr(" [已归档]"),
-                "tombstone": tr(" [未完成]"),
-                "aborted": styled(" {RED}[已废弃 · 不进上下文]{RESET}"),
-            }.get(n.status, "")
-            tags = (tr(" · 当前") if n.id == s.leaf else "") + (
-                tr(" · 主线") if n.id in trunk_ids else ""
-            )
-            label = " ".join(context.user_input(n).split())[:64]
-            line = f"{prefix}{branch}{s.name(n.id)}{tags}  {label}{status}"
-            if not compact:
-                own = ledger.fmt(ledger.own_tokens(st, n.id))
-                cost = s.pricing.price(n.model).cost(n.usage)
-                graft = f"  ⟵{','.join(s.name(g.src_id) for g in n.grafts)}" if n.grafts else ""
-                line += f" {DIM}{own} tokens ${cost:.4f}{graft}{RESET}"
-            out.append((n.id, line if n.status == "live" else f"{DIM}{line}{RESET}"))
-            walk(n.id, prefix + ("   " if last else "│  "))
-
-    walk(None, "")
+    children: dict[str | None, list[Node]] = {}
+    for node in st.nodes.values():
+        if not live_only or node.status == "live":
+            children.setdefault(node.parent_id, []).append(node)
+    labels = st.labels
+    statuses = {
+        "archived": tr(" [已归档]"),
+        "tombstone": tr(" [未完成]"),
+        "aborted": styled(" {RED}[已废弃 · 不进上下文]{RESET}"),
+    }
+    # Reserve space for the node number, current/trunk labels and the first words.
+    indent_limit = max(2, min(12, width - 34))
+    stack = [(n, "") for n in reversed(children.get(None, []))]
+    while stack:
+        n, indent = stack.pop()
+        last = n is children[n.parent_id][-1]
+        branch = "└─ " if last else "├─ "
+        tags = (tr(" · 当前") if n.id == s.leaf else "") + (
+            tr(" · 主线") if n.id in trunk_ids else ""
+        )
+        label = " ".join(context.user_input(n).split())[:64]
+        line = f"{indent}{branch}{labels[n.id]}{tags}  {label}{statuses.get(n.status, '')}"
+        if not compact:
+            own = ledger.fmt(ledger.own_tokens(st, n.id))
+            cost = s.pricing.price(n.model).cost(n.usage)
+            graft = f"  ⟵{','.join(s.name(g.src_id) for g in n.grafts)}" if n.grafts else ""
+            line += f" {DIM}{own} tokens ${cost:.4f}{graft}{RESET}"
+        out.append((n.id, line if n.status == "live" else f"{DIM}{line}{RESET}"))
+        prefix = indent + ("   " if last else "│  ")
+        if len(prefix) > indent_limit:
+            parent = f"… {labels[n.id]} "
+            prefix = (parent if len(parent) <= indent_limit else "… ").rjust(indent_limit)
+        stack.extend((child, prefix) for child in reversed(children.get(n.id, [])))
     return out
 
 
@@ -370,6 +381,10 @@ def cmd_graft(s: Session, ref: str, depth: Depth, with_tool: list[str]) -> list[
     if with_tool:
         out.append(tr("including tool outputs: {v0}", v0=", ".join(with_tool)))
     return out
+
+
+def cmd_ungraft(s: Session, ref: str) -> list[str]:
+    return [tr("已从待嫁接列表移除 {node}", node=s.name(s.ungraft(ref)))]
 
 
 def cmd_archive(s: Session, ref: str) -> list[str]:
@@ -573,16 +588,21 @@ def cmd_ledger(s: Session) -> list[str]:
     return out
 
 
+@render_batch()
 def session_rows(cwd: Path, current: str = "") -> list[tuple[Path, str]]:
     """(path, one line) per session, newest first."""
     rows = []
+    cursor = core.Cursor.read(cwd / ".kaipi" / "cursor.json")
     for p in reversed(list_sessions(cwd)):
         try:
-            st = Log.open(p).state
+            stat = p.stat()
+            info = cursor.info(p, stat)
+        except FileNotFoundError:
+            continue
         except ValueError as err:
             rows.append((p, f"{short(p.stem)}  {err}"))
             continue
-        when = datetime.fromtimestamp(p.stat().st_mtime).strftime("%m-%d %H:%M")
+        when = datetime.fromtimestamp(stat.st_mtime).strftime("%m-%d %H:%M")
         mark = tr(" (当前)") if p.name == current else ""
         rows.append(
             (
@@ -591,8 +611,8 @@ def session_rows(cwd: Path, current: str = "") -> list[tuple[Path, str]]:
                     "{v0}  {when}  {v2:>3} 轮  {v3}{mark}",
                     v0=short(p.stem),
                     when=when,
-                    v2=len(st.nodes),
-                    v3=session_title(st),
+                    v2=info.turns,
+                    v3=info.title or tr("(空对话)"),
                     mark=mark,
                 ),
             )
@@ -668,6 +688,8 @@ def verb(s: Session, cmd: Slash, *, tui: bool = False) -> list[str] | None:
             ref, *options = args
             if ref.startswith("-"):
                 raise _node_usage(name)
+            if options == ["--remove"]:
+                return cmd_ungraft(s, ref)
             depth: Depth | None = None
             tools: list[str] = []
             while options:
@@ -717,11 +739,14 @@ def event(s: Session, ev: core.Event) -> tuple[str, str] | None:
         return "ledger", turn_line(s, ev.node_id, exploration=ev.exploration)
     if ev.kind == "aborted":
         n = s.log.state.nodes[ev.node_id]
-        return "ledger", tr(
+        line = tr(
             "[{v0} 已废弃] ${cost:.4f}  不会进入之后的上下文",
             v0=s.name(n.id),
             cost=s.pricing.price(n.model).cost(n.usage),
         )
+        if ev.command_started:
+            line += "\n" + tr("本轮运行过命令，已有改动会保留。重试可能重复执行，请先检查工作区。")
+        return "ledger", line
     if ev.kind == "compacted":
         return "ledger", tr("历史已压缩，可在 /compact 中撤销")
     if ev.kind == "compact_failed":

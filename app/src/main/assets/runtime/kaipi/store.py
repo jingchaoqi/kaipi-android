@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import codecs
 import json
+import os
 import re
+from functools import cached_property
 from pathlib import Path
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from kaipi.files import lock_file
 from kaipi.i18n import tr
 from kaipi.model import (
     Compacted,
@@ -52,13 +55,15 @@ class State(BaseModel):
     summaries: list[tuple[str, Usage]] = Field(default_factory=list)
     titles: list[tuple[str, Usage]] = Field(default_factory=list)
 
+    @cached_property
+    def labels(self) -> dict[str, str]:
+        """Number once per folded state. Appending replaces the state and its labels."""
+        return {nid: f"N{i}" for i, nid in enumerate(self.nodes, 1)}
+
     def label(self, node_id: str | None) -> str:
-        """What people see and type: N1, N2, ... in creation order. The ULID stays the
-        identity in the log and the API; the number is derived, never stored."""
         if node_id is None:
             return "root"
-        ids = list(self.nodes)
-        return f"N{ids.index(node_id) + 1}" if node_id in self.nodes else node_id[-6:]
+        return self.labels.get(node_id, node_id[-6:])
 
     def find(self, ref: str) -> str | None:
         """`N3`, `n3` or `3` by number; otherwise a prefix or suffix of the internal id."""
@@ -179,6 +184,7 @@ class Log:
         self.path = path
         self.events: list[Event] = []
         self._tail: tuple[int, bytes] | None = None
+        self._size = 0
         if path.exists():
             with path.open("rb") as f:
                 for line in f:
@@ -188,7 +194,15 @@ class Log:
                         self.events.append(loads(line))
                     else:
                         self._read_tail(line, f.tell())
+                self._size = f.tell()
         self.state = fold(self.events)
+
+    def changed(self) -> bool:
+        """Reject edits based on a log another writer has already extended."""
+        try:
+            return self.path.stat().st_size != self._size
+        except FileNotFoundError:
+            return True
 
     @property
     def empty(self) -> bool:
@@ -225,19 +239,22 @@ class Log:
         ev.seq = self.state.next_seq
         self.path.parent.mkdir(parents=True, exist_ok=True)
         record = (dumps(ev) + "\n").encode()
-        with self.path.open("a+b") as f:
+        with lock_file(self.path) as f:
+            if f.seek(0, os.SEEK_END) != self._size:
+                raise OSError("session log changed before append")
             if self._tail is not None:
                 offset, tail = self._tail
-                size = f.tell()
                 f.seek(offset)
-                if size != offset + len(tail) or f.read() != tail:
+                if f.read() != tail:
                     raise OSError("session log changed during recovery")
                 if tail:
                     f.truncate(offset)
+                    f.seek(offset)
                 else:
                     f.write(b"\n")
                 self._tail = None
             f.write(record)
+            self._size = f.tell()
         self.events.append(ev)
         self.state = fold(self.events)
 
@@ -247,7 +264,7 @@ def kaipi_dir(cwd: Path) -> Path:
     a kaipi session never shows up as untracked noise in the user's `git status`."""
     d = cwd / ".kaipi"
     if not d.exists():
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
         (d / ".gitignore").write_text("*\n")
     return d
 

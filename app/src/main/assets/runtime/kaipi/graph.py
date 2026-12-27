@@ -75,7 +75,8 @@ def fork_point(state: State, leaf_id: str) -> str | None:
 
 
 def live_leaves(state: State) -> list[Node]:
-    return [n for n in state.nodes.values() if n.status == "live" and not children(state, n.id)]
+    parents = {n.parent_id for n in state.nodes.values() if n.status == "live"}
+    return [n for n in state.nodes.values() if n.status == "live" and n.id not in parents]
 
 
 def depth(state: State, node_id: str) -> int:
@@ -97,6 +98,11 @@ def is_exploration(state: State, leaf_id: str | None, *, force: bool = False) ->
     """A turn is an exploration when it is asked for, or when it does not extend the
     trunk. The first turn of a session is always the trunk (§2.3)."""
     return bool(state.nodes) and (force or leaf_id != trunk(state))
+
+
+def trunk_ids(state: State) -> set[str]:
+    t = trunk(state)
+    return {n.id for n in lineage(state, t)} if t else set()
 
 
 def on_trunk(state: State, node_id: str) -> bool:
